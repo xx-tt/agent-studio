@@ -15,6 +15,13 @@ from app.llm.gateway import ChatTarget, build_chat_model
 from app.tools.langchain_bridge import build_lc_tools
 from app.tools.result import fail, ok, parse_result, summarize_output
 
+# 单轮工具调用保护：接近上限前提醒模型收尾，超过硬上限则拦截工具调用、强制用已有结果回答
+SOFT_TOOL_TURNS = 14
+HARD_TOOL_TURNS = 22
+# 连续重复调用同一种代码执行的保护：改已有 Word 用 docx_edit，不允许用 python_exec 反复探测
+PY_STREAK_SOFT = 3
+PY_STREAK_HARD = 5
+
 
 def system_prompt(
     tool_names: list[str],
@@ -23,6 +30,7 @@ def system_prompt(
     base_url: str = "",
     workspace_root: str = "",
     has_kb: bool = False,
+    kb_injected: bool = False,
 ) -> str:
     """系统提示词入口：把当前模型、供应方信息与运行环境交给 prompts 模块拼装。"""
     return build_system_prompt(
@@ -31,6 +39,7 @@ def system_prompt(
         vendor=detect_vendor(base_url, model),
         workspace_root=workspace_root,
         has_kb=has_kb,
+        kb_injected=kb_injected,
     )
 
 
@@ -222,6 +231,18 @@ def _prune_turn_messages(messages: list[BaseMessage], cap_chars: int) -> list[Ba
     return out
 
 
+def _trailing_same_tool(messages: list[BaseMessage], tool_name: str) -> int:
+    """统计末尾连续调用同一个工具多少次（用于识别反复探测/试错循环）。"""
+    names = [getattr(m, "name", "") for m in messages if isinstance(m, ToolMessage)]
+    n = 0
+    for name in reversed(names):
+        if name == tool_name:
+            n += 1
+        else:
+            break
+    return n
+
+
 def _route_after_agent(state: MessagesState) -> str:
     """agent 节点后的路由：有工具调用就进 tools 节点，否则结束。
 
@@ -256,12 +277,56 @@ def build_agent_graph(target: ChatTarget, tool_names: list[str]):
         cfg = await _gov_cfg()
         cap = TURN_TOOL_CHARS_SAVER if cfg.get("saver_mode") else TURN_TOOL_CHARS
         msgs = _prune_turn_messages(state["messages"], cap)
+        tool_turns = sum(1 for m in msgs if isinstance(m, ToolMessage))
+        py_streak = _trailing_same_tool(msgs, "python_exec")
+        if py_streak >= PY_STREAK_SOFT:
+            msgs = [
+                SystemMessage(
+                    content=(
+                        f"【避免重复试错】你已经连续 {py_streak} 次调用 python_exec。"
+                        "请立即停止用代码反复探测文档结构：改已有 Word 用 docx_edit 一次完成所有修改，"
+                        "生成新文档用 create_artifact；否则请直接基于已有结果回答用户，不要继续写代码试探。"
+                    )
+                ),
+                *msgs,
+            ]
+        if tool_turns >= SOFT_TOOL_TURNS:
+            reminder = (
+                f"【本轮步数提醒】你已经连续执行了 {tool_turns} 轮工具调用。"
+                "请停止继续调用工具，直接基于已经拿到的结果给用户一个清晰、完整的回答；"
+                "若还有未完成的部分，如实说明下一步建议，不要把任务无限拆下去。"
+            )
+            msgs = [SystemMessage(content=reminder), *msgs]
         response = await llm.ainvoke(msgs)
         return {"messages": [response]}
 
     async def call_tools(state: MessagesState):
         ctx = current_ctx()
         last = state["messages"][-1]
+        tool_turns = sum(1 for m in state["messages"] if isinstance(m, ToolMessage))
+        py_streak = _trailing_same_tool(state["messages"], "python_exec")
+        if py_streak >= PY_STREAK_HARD:
+            return {"messages": [
+                ToolMessage(
+                    content=ok(
+                        "已连续多次执行 Python 代码，为避免无效试错本次不再执行；"
+                        "请改用 docx_edit 一次性编辑已有 Word、create_artifact 生成新文档，或直接基于已有结果回答用户。",
+                        {"loop_guard": True},
+                    ),
+                    name=tc.get("name", ""),
+                    tool_call_id=tc.get("id") or f"call_{i + 1}",
+                )
+                for i, tc in enumerate(getattr(last, "tool_calls", None) or [])
+            ]}
+        if tool_turns >= HARD_TOOL_TURNS:
+            return {"messages": [
+                ToolMessage(
+                    content=ok("本轮工具调用已达上限，不再继续执行；请基于已经获得的结果直接回答用户。", {"tool_turn_limit": True}),
+                    name=tc.get("name", ""),
+                    tool_call_id=tc.get("id") or f"call_{i + 1}",
+                )
+                for i, tc in enumerate(getattr(last, "tool_calls", None) or [])
+            ]}
         out: list[BaseMessage] = []
         for tc in getattr(last, "tool_calls", None) or []:
             name = tc.get("name", "")

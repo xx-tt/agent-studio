@@ -1,6 +1,6 @@
 <template>
-  <div class="page canvas-page">
-    <header class="page-head">
+  <div :class="embedded ? 'canvas-embedded' : 'page canvas-page'">
+    <header v-if="!embedded" class="page-head">
       <h2>画布</h2>
       <p class="page-sub">
         节点式编排工作流：拖动节点调整位置，从右侧圆点拖到另一个节点建立先后顺序，保存后按连线顺序作为步骤执行。
@@ -10,12 +10,13 @@
     <div v-if="notice.text" class="notice" :class="notice.type">{{ notice.text }}</div>
 
     <div class="canvas-bar">
-      <span class="select-wrap">
-        <select v-model="selectedId" class="mini-select" @change="loadSelected">
-          <option value="">— 选择工作流 —</option>
-          <option v-for="w in workflows" :key="w.id" :value="w.id">{{ w.name }}</option>
-        </select>
-      </span>
+      <AppSelect
+        v-model="selectedId"
+        :options="workflowOptions"
+        mini
+        placeholder="— 选择工作流 —"
+        @change="loadSelected"
+      />
       <button class="btn sm" @click="openCreate"><AppIcon name="plus" :stroke-width="2" />新建</button>
       <span class="canvas-sep"></span>
       <button class="btn sm" :disabled="!selectedId" @click="addNode"><AppIcon name="plus" :stroke-width="2" />步骤节点</button>
@@ -159,7 +160,10 @@ import { useRoute, useRouter } from 'vue-router'
 import { api } from '../api/client'
 import AppIcon from '../components/AppIcon.vue'
 import ResizeHandle from '../components/ResizeHandle.vue'
+import AppSelect from '../components/AppSelect.vue'
 import { usePanelWidth } from '../utils/layoutPrefs'
+
+defineProps({ embedded: { type: Boolean, default: false } })
 
 const BOARD_W = 1800
 const BOARD_H = 1100
@@ -179,6 +183,7 @@ const {
   reset: resetSideWidth
 } = usePanelWidth('canvas-side', { fallback: 300, min: 240, max: 560 })
 const selectedId = ref('')
+const workflowOptions = computed(() => workflows.value.map((w) => ({ value: w.id, label: w.name })))
 const nodes = ref([])
 const edges = ref([])
 const selectedNode = ref('')

@@ -1,7 +1,12 @@
 from __future__ import annotations
 
+import asyncio
+import html as html_lib
 import json
 import mimetypes
+import re
+import shutil
+import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Literal
@@ -16,6 +21,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.api.sessions import session_out
 from app.core import artifacts as artifacts_core
 from app.core import kb as kb_core
+from app.core import real_preview
 from app.core import session_state
 from app.core.context import resolve_approval
 from app.core.config import settings as app_settings
@@ -38,6 +44,7 @@ from app.core.workspace import (
     save_shell_config,
     save_workspace_config,
 )
+from app.db.kv import kv_set
 from app.db.models import Artifact, AuditLog, ChatSummary as ChatSummaryModel, FileChange, WorkflowRun
 from app.db.session import get_db
 
@@ -333,6 +340,365 @@ async def decide_approval(approval_id: str, body: ApprovalIn) -> dict:
 # ---------------------------------------------------------------------------
 
 
+@router.get("/files/panel")
+async def files_panel(db: AsyncSession = Depends(get_db)) -> dict:
+    """右侧文件侧栏：上传的文件 + 生成的产物，统一字段便于一键打开/下载。"""
+    try:
+        root, _roots = await load_roots()
+    except WorkspaceError:
+        return {"uploads": [], "artifacts": []}
+
+    uploads: list[dict[str, Any]] = []
+    up_dir = root / "uploads"
+    if up_dir.is_dir():
+        entries, _ = list_dir(root, up_dir, depth=3, max_entries=200)
+        for e in entries:
+            if e.get("type") != "file":
+                continue
+            p = root / e["path"]
+            uploads.append({
+                "id": "",
+                "path": e["path"],
+                "abs_path": str(p),
+                "name": e["name"],
+                "size": e.get("size"),
+                "mtime": e.get("mtime"),
+                "kind": e.get("ext") or "file",
+                "file_url": f"/api/workspace/file?path={quote(e['path'])}",
+            })
+        uploads.sort(key=lambda x: x.get("mtime") or "", reverse=True)
+        uploads = uploads[:60]
+
+    stmt = select(Artifact).order_by(Artifact.id.desc()).limit(60)
+    rows = (await db.execute(stmt)).scalars().all()
+    seen: set[str] = set()
+    artifacts: list[dict[str, Any]] = []
+    for r in rows:
+        if r.path in seen:
+            continue
+        seen.add(r.path)
+        out = artifacts_core.artifact_out(r, root)
+        out["mtime"] = r.created_at.isoformat() if r.created_at else None
+        artifacts.append(out)
+    return {"uploads": uploads, "artifacts": artifacts}
+
+
+# ---------------------------------------------------------------------------
+# 文件侧栏快捷管理：重命名 / 副本 / 回收站（可撤销删除）
+# ---------------------------------------------------------------------------
+
+
+class FileManageIn(BaseModel):
+    path: str = Field(min_length=1)
+    artifact_id: str = ""
+
+
+class FileRenameIn(FileManageIn):
+    name: str = Field(min_length=1, max_length=180)
+
+
+def _trash_dir() -> Path:
+    d = app_settings.trash_dir
+    d.mkdir(parents=True, exist_ok=True)
+    return d
+
+
+def _trash_index_path() -> Path:
+    return _trash_dir() / "index.json"
+
+
+def _load_trash_index() -> list[dict[str, Any]]:
+    p = _trash_index_path()
+    if not p.is_file():
+        return []
+    try:
+        data = json.loads(p.read_text(encoding="utf-8"))
+        return data if isinstance(data, list) else []
+    except (OSError, ValueError):
+        return []
+
+
+def _save_trash_index(items: list[dict[str, Any]]) -> None:
+    p = _trash_index_path()
+    tmp = p.with_suffix(".tmp")
+    tmp.write_text(json.dumps(items, ensure_ascii=False, indent=2), encoding="utf-8")
+    tmp.replace(p)
+
+
+async def _panel_file(raw: str) -> tuple[Path, Path]:
+    """解析侧栏文件绝对路径，限制在工作区与数据目录内的普通文件。"""
+    try:
+        root, roots = await load_roots()
+        target = resolve_in_roots(raw, [*roots, app_settings.data_dir], must_exist=True)
+    except WorkspaceError as exc:
+        raise HTTPException(403, str(exc)) from exc
+    if not target.is_file():
+        raise HTTPException(400, "不是文件，无法操作")
+    if is_within(target, _trash_dir()):
+        raise HTTPException(403, "回收站内的文件请从回收站恢复或彻底删除")
+    return target, root
+
+
+async def _sync_artifact_path(old: Path, new: Path, db: AsyncSession) -> int:
+    rows = (await db.execute(select(Artifact).where(Artifact.path == str(old)))).scalars().all()
+    for row in rows:
+        if row.title == old.name:
+            row.title = new.name
+        row.path = str(new)
+        row.size = new.stat().st_size if new.is_file() else row.size
+    return len(rows)
+
+
+@router.get("/files/preview")
+async def panel_file_preview(path: str) -> dict:
+    """按磁盘真实文件预览工作区内的上传文件或产物。"""
+    target, root = await _panel_file(path)
+    suffix = target.suffix.lower()
+    file_url = f"/api/workspace/file?path={quote(str(target), safe='')}"
+    base = {
+        "name": target.name,
+        "path": rel_display(target, root),
+        "abs_path": str(target),
+        "size": target.stat().st_size,
+        "exists": True,
+        "file_url": file_url,
+    }
+    if suffix in (".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp", ".svg", ".ico"):
+        return {**base, "mode": "image"}
+    if suffix == ".pdf":
+        return {**base, "mode": "pdf"}
+    if suffix in (".docx", ".xlsx", ".pptx"):
+        real = await asyncio.to_thread(real_preview.render_real_file, target, suffix.lstrip("."))
+        if real:
+            return {**base, "mode": "html", "html": real, "real_preview": True}
+    if suffix in (".txt", ".md", ".csv", ".json", ".py", ".js", ".ts", ".vue", ".html", ".css", ".yml", ".yaml", ".xml", ".log", ".ini", ".toml"):
+        try:
+            text = target.read_text(encoding="utf-8", errors="replace")[:200_000]
+            body = "<pre>" + html_lib.escape(text) + "</pre>"
+            doc = (
+                "<!doctype html><html lang=zh-CN><head><meta charset=utf-8><style>"
+                "body{margin:0;background:#eceff3;color:#1a1a1a;font-family:'Microsoft YaHei',monospace;font-size:13px}"
+                ".paper{margin:18px auto;padding:20px;max-width:860px;background:#fff;box-shadow:0 2px 12px rgba(16,24,40,.1)}"
+                "pre{margin:0;white-space:pre-wrap;word-break:break-word;line-height:1.6}"
+                "</style></head><body><div class=paper>" + body + "</div></body></html>"
+            )
+            return {**base, "mode": "html", "html": doc, "real_preview": True}
+        except OSError:
+            pass
+    return {**base, "mode": "none", "message": "该类型暂不支持内嵌预览，可用本机程序打开"}
+
+
+@router.post("/files/rename")
+async def rename_panel_file(body: FileRenameIn, db: AsyncSession = Depends(get_db)) -> dict:
+    target, root = await _panel_file(body.path)
+    name = body.name.strip()
+    if not name or name in (".", "..") or re.search(r'[<>:"/\\|?*\r\n]', name):
+        raise HTTPException(400, "文件名不能包含路径分隔符或非法字符")
+    if name == target.name:
+        return {"ok": True, "name": target.name, "path": rel_display(target, root), "abs_path": str(target), "changed": 0}
+    dest = target.parent / name
+    if dest.exists():
+        raise HTTPException(400, "同目录下已有同名文件")
+    try:
+        target.rename(dest)
+    except OSError as exc:
+        raise HTTPException(400, f"重命名失败：{exc}") from exc
+    changed = await _sync_artifact_path(target, dest, db)
+    await db.commit()
+    await audit(
+        "", "file_panel", "rename", rel_display(target, root), ok=True,
+        summary=f"重命名 {target.name} → {name}",
+        detail={"new_path": rel_display(dest, root), "artifacts": changed},
+    )
+    return {
+        "ok": True,
+        "name": dest.name,
+        "path": rel_display(dest, root),
+        "abs_path": str(dest),
+        "size": dest.stat().st_size,
+        "changed": changed,
+    }
+
+
+@router.post("/files/duplicate")
+async def duplicate_panel_file(body: FileManageIn, db: AsyncSession = Depends(get_db)) -> dict:
+    target, root = await _panel_file(body.path)
+    stem, suffix = target.stem, target.suffix
+    dest = target.parent / f"{stem}-副本{suffix}"
+    n = 2
+    while dest.exists() and n < 100:
+        dest = target.parent / f"{stem}-副本{n}{suffix}"
+        n += 1
+    if dest.exists():
+        raise HTTPException(400, "无法生成副本文件名")
+    try:
+        shutil.copy2(target, dest)
+    except OSError as exc:
+        raise HTTPException(400, f"复制失败：{exc}") from exc
+    if body.artifact_id:
+        row = await db.get(Artifact, body.artifact_id)
+        if row and Path(row.path) == target:
+            db.add(Artifact(
+                session_id=row.session_id,
+                path=str(dest),
+                kind=row.kind,
+                title=dest.name,
+                spec=row.spec,
+                preview_html=row.preview_html,
+                size=dest.stat().st_size,
+            ))
+            await db.commit()
+    await audit("", "file_panel", "duplicate", rel_display(target, root), ok=True,
+                summary=f"复制副本：{dest.name}")
+    return {
+        "ok": True,
+        "name": dest.name,
+        "path": rel_display(dest, root),
+        "abs_path": str(dest),
+        "size": dest.stat().st_size,
+    }
+
+
+@router.get("/files/trash")
+async def list_panel_trash() -> dict:
+    out = []
+    for x in _load_trash_index():
+        stored = Path(x.get("stored") or "")
+        if not stored.is_file():
+            continue
+        out.append({
+            "id": x.get("id", ""),
+            "name": x.get("name", stored.name),
+            "path": x.get("orig_rel", ""),
+            "size": x.get("size", 0),
+            "trashed_at": x.get("trashed_at", ""),
+            "kind": "artifact" if x.get("artifact") else "upload",
+        })
+    out.sort(key=lambda i: i.get("trashed_at") or "", reverse=True)
+    return {"items": out}
+
+
+@router.post("/files/trash")
+async def trash_panel_file(body: FileManageIn, db: AsyncSession = Depends(get_db)) -> dict:
+    target, root = await _panel_file(body.path)
+    rel = rel_display(target, root)
+    item_id = uuid.uuid4().hex[:12]
+    safe_name = re.sub(r'[<>:"/\\|?*\r\n]', "_", target.name)[:150] or "file"
+    stored = _trash_dir() / f"{item_id}__{safe_name}"
+    artifact_row = None
+    artifact_data = None
+    if body.artifact_id:
+        row = await db.get(Artifact, body.artifact_id)
+        if row is not None and Path(row.path) == target:
+            artifact_row = row
+            artifact_data = {
+                "id": row.id,
+                "session_id": row.session_id,
+                "path": row.path,
+                "kind": row.kind,
+                "title": row.title,
+                "spec": row.spec,
+                "preview_html": row.preview_html,
+                "size": row.size,
+            }
+    try:
+        shutil.move(str(target), str(stored))
+    except OSError as exc:
+        raise HTTPException(400, f"移入回收站失败：{exc}") from exc
+    items = _load_trash_index()
+    items.insert(0, {
+        "id": item_id,
+        "name": target.name,
+        "orig_rel": rel,
+        "orig_abs": str(target),
+        "trashed_at": _iso_now(),
+        "size": stored.stat().st_size if stored.is_file() else 0,
+        "stored": str(stored),
+        "artifact": artifact_data,
+    })
+    _save_trash_index(items[:200])
+    if artifact_row is not None:
+        await db.delete(artifact_row)
+        await db.commit()
+    await audit("", "file_panel", "delete", rel, ok=True,
+                summary=f"移入回收站：{target.name}", detail={"trash_id": item_id})
+    return {"ok": True, "id": item_id, "name": target.name, "path": rel}
+
+
+@router.post("/files/trash/{trash_id}/restore")
+async def restore_panel_file(trash_id: str, db: AsyncSession = Depends(get_db)) -> dict:
+    items = _load_trash_index()
+    idx = next((i for i, x in enumerate(items) if x.get("id") == trash_id), None)
+    if idx is None:
+        raise HTTPException(404, "回收站条目不存在")
+    item = items[idx]
+    stored = Path(item.get("stored") or "")
+    orig = Path(item.get("orig_abs") or "")
+    if not stored.is_file() or not is_within(stored, _trash_dir()):
+        raise HTTPException(400, "回收站文件已丢失")
+    if not await _artifact_path_allowed(orig):
+        raise HTTPException(403, "原路径不在当前授权目录内，无法恢复")
+    dest = orig
+    if dest.exists():
+        stem, suffix = dest.stem, dest.suffix
+        n = 2
+        while dest.exists() and n < 100:
+            dest = dest.parent / f"{stem}-恢复{n}{suffix}"
+            n += 1
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        shutil.move(str(stored), str(dest))
+    except OSError as exc:
+        raise HTTPException(400, f"恢复失败：{exc}") from exc
+    data = item.get("artifact")
+    if isinstance(data, dict):
+        old_id = data.get("id")
+        row = await db.get(Artifact, old_id) if old_id else None
+        if row is None:
+            db.add(Artifact(
+                session_id=data.get("session_id", ""),
+                path=str(dest),
+                kind=data.get("kind", "file"),
+                title=dest.name,
+                spec=data.get("spec", "{}"),
+                preview_html=data.get("preview_html", ""),
+                size=dest.stat().st_size,
+            ))
+            await db.commit()
+    items.pop(idx)
+    _save_trash_index(items)
+    await audit("", "file_panel", "restore", str(dest), ok=True, summary=f"恢复文件：{dest.name}")
+    return {"ok": True, "name": dest.name, "path": rel_display(dest, await _workspace_root()), "abs_path": str(dest)}
+
+
+@router.delete("/files/trash/{trash_id}")
+async def purge_panel_file(trash_id: str) -> dict:
+    items = _load_trash_index()
+    idx = next((i for i, x in enumerate(items) if x.get("id") == trash_id), None)
+    if idx is None:
+        raise HTTPException(404, "回收站条目不存在")
+    item = items[idx]
+    stored = Path(item.get("stored") or "")
+    if stored.is_file() and is_within(stored, _trash_dir()):
+        try:
+            stored.unlink()
+        except OSError as exc:
+            raise HTTPException(400, f"彻底删除失败：{exc}") from exc
+    items.pop(idx)
+    _save_trash_index(items)
+    await audit("", "file_panel", "purge", item.get("orig_rel", ""), ok=True,
+                summary=f"彻底删除：{item.get('name', '')}")
+    return {"ok": True, "id": trash_id}
+
+
+async def _workspace_root() -> Path:
+    try:
+        root, _ = await load_roots()
+        return root
+    except WorkspaceError:
+        return app_settings.data_dir
+
+
 @router.get("/artifacts")
 async def list_artifacts(session_id: str = "", db: AsyncSession = Depends(get_db)) -> list[dict]:
     stmt = select(Artifact).order_by(Artifact.id.desc()).limit(80)
@@ -411,6 +777,11 @@ async def artifact_preview(artifact_id: str, db: AsyncSession = Depends(get_db))
         return {**base, "mode": "image"}
     if row.kind == "pdf":
         return {**base, "mode": "pdf"}
+    # 优先按磁盘上的真实文件渲染，保留原文档的字体、字号、表格、底纹与图片
+    if exists:
+        real = await asyncio.to_thread(real_preview.render_real_file, path, row.kind)
+        if real:
+            return {**base, "mode": "html", "html": real, "real_preview": True}
     html = row.preview_html
     if not html:
         try:
@@ -455,9 +826,12 @@ async def read_shell_config() -> dict:
 
 
 @router.put("/shell-config")
-async def write_shell_config(body: ShellConfigIn) -> dict:
+async def write_shell_config(body: ShellConfigIn, db: AsyncSession = Depends(get_db)) -> dict:
     try:
-        return await save_shell_config(body.enabled, body.allowlist)
+        cfg = await save_shell_config(body.enabled, body.allowlist)
+        # 总开关与工具开关合并：保存即生效，不再需要到「工具」页二次开启
+        await kv_set(db, "tool.enabled.shell_exec", "1" if body.enabled else "0")
+        return cfg
     except WorkspaceError as exc:
         raise HTTPException(400, str(exc)) from exc
 

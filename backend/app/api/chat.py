@@ -9,7 +9,7 @@ from typing import Any, Literal
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import StreamingResponse
 from langchain_core.messages import AIMessage, AIMessageChunk, HumanMessage, SystemMessage
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -39,7 +39,7 @@ TRANSCRIPT_MSG_CHARS = 1_200  # 生成摘要时每条消息最多带入的字数
 TRANSCRIPT_CHUNK_CHARS = 14_000  # 摘要输入分块大小（超过就分多次合并）
 MAX_SUMMARY_CALLS = 6  # 单次压缩最多调用几次模型
 SUMMARY_MAX_CHARS = 1_600  # 摘要硬上限字数
-RECURSION_LIMIT = 40
+RECURSION_LIMIT = 120  # 每次工具调用占 2 步（agent + tools），120 约允许 60 次工具调用
 MAX_OUTPUT_CHARS = 12000
 SAVER_RECENT_KEEP = RECENT_KEEP_SAVER
 SAVER_HISTORY_LIMIT = 30
@@ -55,8 +55,15 @@ SKIP_STEP_TOOLS = {
 _ACTIVE: dict[str, RunContext] = {}
 
 
+class ChatAttachment(BaseModel):
+    path: str = Field(min_length=1, max_length=500)
+    name: str = ""
+    size: int = 0
+
+
 class ChatIn(BaseModel):
     content: str
+    attachments: list[ChatAttachment] = Field(default_factory=list)  # 独立附加文件，不污染用户消息正文
     force_budget: bool = False  # 预算已用尽时用户确认「继续本次」后为 True
 
 
@@ -65,8 +72,36 @@ class SlowIn(BaseModel):
     action: Literal["continue", "skip", "abort"] = "continue"
 
 
+def _attachment_context(attachments: list[ChatAttachment] | None) -> tuple[str, list[dict]]:
+    """把附加文件转成后台系统上下文与展示清单，不拼进用户消息正文。"""
+    items: list[dict] = []
+    seen: set[str] = set()
+    for a in attachments or []:
+        path = (a.path or "").strip()
+        if not path or path in seen:
+            continue
+        seen.add(path)
+        items.append({
+            "path": path,
+            "name": (a.name or path.replace("\\", "/").split("/")[-1])[:180],
+            "size": int(a.size or 0),
+        })
+    if not items:
+        return "", []
+    lines = "\n".join(f"- {x['path']}" for x in items[:20])
+    return f"【本轮用户附加的文件，已写入工作区；请先按需读取并据此处理】\n{lines}", items
+
+
 def _sse(event: str, data: dict) -> str:
     return f"event: {event}\ndata: {json.dumps(data, ensure_ascii=False, default=str)}\n\n"
+
+
+def _friendly_error(exc: Exception) -> str:
+    """把框架英文异常转成用户能看懂的中文提示。"""
+    text = str(exc)
+    if "Recursion limit" in text or type(exc).__name__ == "GraphRecursionError":
+        return "本轮连续调用工具已达步数上限，已自动停止以避免无限循环。可以基于已有结果继续提问，或把任务拆成几步分别完成。"
+    return f"模型调用失败：{text}"
 
 
 def _chunk_text(chunk) -> str:
@@ -632,7 +667,7 @@ async def _stream_agent(
         except asyncio.CancelledError:
             raise
         except Exception as exc:  # noqa: BLE001
-            error_box["message"] = f"模型调用失败：{exc}"
+            error_box["message"] = _friendly_error(exc)
             queue.put_nowait(("error", {"message": error_box["message"]}))
         finally:
             aclose = getattr(stream, "aclose", None)
@@ -659,7 +694,13 @@ async def _stream_agent(
                 pass
 
 
-async def _build_system_text(session_id: str, target: ChatTarget, tool_names: list[str]) -> str:
+async def _build_system_text(
+    session_id: str,
+    target: ChatTarget,
+    tool_names: list[str],
+    *,
+    kb_injected: bool = False,
+) -> str:
     try:
         ws = await load_workspace_config()
         workspace_root = str(ws["root"])
@@ -672,6 +713,7 @@ async def _build_system_text(session_id: str, target: ChatTarget, tool_names: li
         base_url=target.base_url,
         workspace_root=workspace_root,
         has_kb=has_kb,
+        kb_injected=kb_injected,
     )
     extras: list[str] = []
     try:
@@ -823,8 +865,10 @@ async def _stream_reply(
     session_id: str,
     content: str,
     *,
+    attachments: list[ChatAttachment] | None = None,
     force_budget: bool = False,
     ctx: RunContext | None = None,
+    assistant_prompt: str | None = None,
 ):
     ctx = ctx or RunContext(session_id=session_id)
     _ACTIVE.setdefault(session_id, ctx)
@@ -832,6 +876,9 @@ async def _stream_reply(
     started = time.perf_counter()
     run = AgentRun()
     error: str | None = None
+    attach_text, attach_items = _attachment_context(attachments)
+    if not content.strip() and attach_items:
+        content = "请处理我上传的文件"
     try:
         async with SessionLocal() as db:
             session = await db.get(ChatSession, session_id)
@@ -866,7 +913,8 @@ async def _stream_reply(
                     return
 
             complexity = governance.analyze_complexity(content)
-            db.add(Message(session_id=session_id, role="user", content=content))
+            user_meta = json.dumps({"attachments": attach_items}, ensure_ascii=False) if attach_items else None
+            db.add(Message(session_id=session_id, role="user", content=content, meta=user_meta))
             if session.title == "新对话":
                 session.title = content[:24] + ("…" if len(content) > 24 else "")
             session.updated_at = datetime.now(timezone.utc)
@@ -882,19 +930,26 @@ async def _stream_reply(
                 return
 
             tool_names = await enabled_tool_names(db)
-            system_text = await _build_system_text(session_id, target, tool_names)
-            lc_messages: list = [SystemMessage(content=system_text)]
+            if assistant_prompt is not None:
+                tool_names = [n for n in tool_names if n.startswith("setup_")]
             sources: list[dict] = []
             kb_text = ""
-            if "kb_search" in tool_names:
+            if "kb_search" in tool_names and assistant_prompt is None:
                 try:
-                    hits = await kb.search(content, top_k=4)
+                    hits = await kb.prefetch_for_chat(content, top_k=4)
                 except Exception:  # noqa: BLE001
                     hits = []
                 if hits:
                     kb_text, sources = kb.format_context(hits)
-                    lc_messages.append(SystemMessage(content=kb_text))
                     run.sources = sources
+            system_text = await _build_system_text(session_id, target, tool_names, kb_injected=bool(kb_text))
+            if assistant_prompt is not None:
+                system_text = assistant_prompt + "\n\n" + system_text
+            lc_messages: list = [SystemMessage(content=system_text)]
+            if kb_text:
+                lc_messages.append(SystemMessage(content=kb_text))
+            if attach_text:
+                lc_messages.append(SystemMessage(content=attach_text))
 
             history_lc, comp_events = await _prepare_history(
                 db,
@@ -914,11 +969,32 @@ async def _stream_reply(
                 yield _sse("sources", {"sources": sources})
 
             error_box: dict = {}
+            from app.tools.base import get_spec
+
+            def _tool_label(name: str) -> str:
+                spec = get_spec(name) if name else None
+                return (spec.display_name if spec else name) or "工具"
+
+            step_seq = 0
+            answered = False
+
+            def _step(phase: str, label: str, **extra) -> str:
+                nonlocal step_seq
+                step_seq += 1
+                return _sse("step", {"id": step_seq, "phase": phase, "label": label, **extra})
+
+            yield _step("thinking", "正在思考…")
+
             if tool_names:
                 async for ev, data in _stream_agent(target, lc_messages, tool_names, run, ctx, error_box):
                     if ev == "token":
+                        if not answered:
+                            answered = True
+                            yield _step("answer", "正在组织回答…")
                         yield _sse("token", data)
                     elif ev == "tool_call":
+                        name = data.get("name") or ""
+                        yield _step("tool_call", f"正在调用「{_tool_label(name)}」", tool=name, id=data.get("id"))
                         yield _sse("tool_call", data)
                     elif ev == "tool_result":
                         name = data.get("name") or ""
@@ -926,18 +1002,35 @@ async def _stream_reply(
                             await session_state.record_step(
                                 session_id, name, summarize_output(data.get("output", ""))
                             )
+                        yield _step("tool_result", f"已执行「{_tool_label(name)}」", tool=name, id=data.get("id"),
+                                    error=bool(data.get("error")))
                         yield _sse("tool_result", data)
-                    elif ev in ("approval", "approval_resolved", "approval_remembered", "step_slow", "step_slow_resolved"):
+                    elif ev == "approval":
+                        title = (data or {}).get("title") or "操作"
+                        yield _step("approval", f"等待你确认：{title}")
+                        yield _sse(ev, data)
+                    elif ev == "approval_resolved":
+                        if (data or {}).get("decision") == "approve":
+                            yield _step("execute", "已确认，正在执行…")
+                        else:
+                            yield _step("execute", "已拒绝该操作")
+                        yield _sse(ev, data)
+                    elif ev in ("approval_remembered", "step_slow", "step_slow_resolved"):
                         yield _sse(ev, data)
                     elif ev == "error":
                         error = data.get("message")
+                        yield _step("error", "执行出错")
                         yield _sse("error", data)
             else:
                 try:
                     async for sse in _stream_plain(target, lc_messages, run, ctx):
+                        if "event: token" in sse and not answered:
+                            answered = True
+                            yield _step("answer", "正在组织回答…")
                         yield sse
                 except Exception as exc:  # noqa: BLE001
-                    error = f"模型调用失败：{exc}"
+                    error = _friendly_error(exc)
+                    yield _step("error", "执行出错")
                     yield _sse("error", {"message": error})
 
             usage_meta = await _estimate_usage_fallback(lc_messages, content, run)
@@ -1007,7 +1100,7 @@ async def chat(session_id: str, body: ChatIn, db: AsyncSession = Depends(get_db)
     # 先占用再开始流，避免同一会话并发两条流互相覆盖上下文、消息交错
     _ACTIVE[session_id] = ctx
     return StreamingResponse(
-        _stream_reply(session_id, content, force_budget=body.force_budget, ctx=ctx),
+        _stream_reply(session_id, content, attachments=body.attachments, force_budget=body.force_budget, ctx=ctx),
         media_type="text/event-stream",
         headers={
             "Cache-Control": "no-cache",

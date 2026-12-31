@@ -13,6 +13,8 @@ from fastapi.staticfiles import StaticFiles
 from app.api import chat, health, kb as kb_api, sessions, workflows as workflows_api
 from app.api import governance as governance_api
 from app.api import mcp as mcp_api
+from app.api import assistant as assistant_api
+from app.api import setup as setup_api
 from app.api import settings as settings_api
 from app.api import skills as skills_api
 from app.api import tools as tools_api
@@ -82,6 +84,8 @@ api.include_router(workflows_api.router, dependencies=protected)
 api.include_router(skills_api.router, dependencies=protected)
 api.include_router(mcp_api.router, dependencies=protected)
 api.include_router(kb_api.router, dependencies=protected)
+api.include_router(setup_api.router, dependencies=protected)
+api.include_router(assistant_api.router, dependencies=protected)
 api.include_router(governance_api.router, dependencies=protected)
 app.include_router(api)
 

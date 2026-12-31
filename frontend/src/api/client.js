@@ -41,7 +41,11 @@ export async function streamChat(sessionId, content, handlers = {}, opts = {}) {
   const res = await fetch(`${BASE}/sessions/${sessionId}/chat`, {
     method: 'POST',
     headers,
-    body: JSON.stringify({ content, force_budget: !!options.forceBudget }),
+    body: JSON.stringify({
+      content,
+      attachments: options.attachments || [],
+      force_budget: !!options.forceBudget
+    }),
     signal: options.signal
   })
   if (!res.ok || !res.body) {

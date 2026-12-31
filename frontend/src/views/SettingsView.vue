@@ -8,8 +8,15 @@
     <div v-if="message.text" class="notice" :class="message.type">{{ message.text }}</div>
     <div v-if="sec.text" class="notice" :class="sec.type">{{ sec.text }}</div>
 
+    <div class="settings-quick-bar">
+      <button class="btn sm" @click="openOnboarding">重新开始引导</button>
+      <button class="btn sm" @click="toggleMode">{{ isNovice ? '展开高级设置' : '切换新手模式' }}</button>
+    </div>
+
+    <QuickSetupCard />
+
     <!-- 模型供应商 -->
-    <div class="card">
+    <div class="card" data-anchor="models">
       <h3>模型供应商（{{ configs.length }}）</h3>
       <div v-if="configs.length === 0" class="empty-tip">还没有配置，选一个下方的预设并填好 API Key 即可。</div>
       <div v-for="c in configs" :key="c.id" class="config-row">
@@ -33,7 +40,7 @@
       </div>
     </div>
 
-    <div class="card">
+    <div class="card" data-anchor="add-model">
       <h3>添加模型</h3>
       <div class="preset-groups">
         <div v-for="g in PRESET_GROUPS" :key="g.key" class="preset-group">
@@ -54,11 +61,7 @@
       <div class="form-grid">
         <label>名称<input v-model="form.name" placeholder="DeepSeek" /></label>
         <label>类型
-          <select v-model="form.kind">
-            <option value="chat">对话模型</option>
-            <option value="embedding">向量模型（知识库混合检索用）</option>
-            <option value="vision">视觉模型（桌面截屏用）</option>
-          </select>
+          <AppSelect v-model="form.kind" :options="MODEL_KIND_OPTIONS" />
         </label>
         <label>模型名<input v-model="form.model" placeholder="deepseek-v4-flash" /></label>
         <label class="span-2">
@@ -78,7 +81,7 @@
     </div>
 
     <!-- 工作区与权限 -->
-    <div class="card">
+    <div class="card" data-anchor="workspace">
       <h3>工作区与授权目录</h3>
       <div class="config-meta">
         文件工具、命令执行、产物输出都被限制在这些目录内；越界路径会被直接拒绝。
@@ -99,11 +102,11 @@
       </div>
     </div>
 
-    <!-- 命令执行 -->
-    <div class="card">
+    <!-- 命令执行（总开关与工具开关已合并） -->
+    <div class="card advanced-only" data-anchor="shell">
       <h3>命令执行（shell_exec）</h3>
       <div class="config-meta">
-        默认关闭。打开后 Agent 才能执行白名单里的命令；每条命令执行前仍会弹卡片展示完整命令，你可以修改后再执行。
+        默认关闭。打开并保存后即同时开启工具，无需再去「工具」页；Agent 才能执行白名单里的命令；每条命令执行前仍会弹卡片展示完整命令，你可以修改后再执行。
         带管道、重定向、串联或命令替换的写法，以及 rm -rf、格式化、改系统配置等危险命令会被直接拒绝。
       </div>
       <div class="sec-shell-row">
@@ -121,13 +124,13 @@
         </label>
       </div>
       <div class="form-foot">
-        <span class="config-meta">保存后还需要在「工具」页把 shell_exec 的开关打开才会生效</span>
-        <button class="btn primary" :disabled="secBusy" @click="saveShell">{{ secBusy ? '保存中…' : '保存命令配置' }}</button>
+        <span class="config-meta">保存即生效，工具开关会自动同步</span>
+        <button class="btn primary" :disabled="secBusy" @click="saveShell">{{ secBusy ? '保存中…' : '保存并开启' }}</button>
       </div>
     </div>
 
     <!-- MCP 服务器 -->
-    <div class="card">
+    <div class="card advanced-only" data-anchor="mcp">
       <div class="browser-head">
         <h3>MCP 服务器（{{ mcpServers.length }}）</h3>
         <button class="btn sm" @click="loadMcp">刷新</button>
@@ -173,7 +176,7 @@
     </div>
 
     <!-- 上下文与成本治理 -->
-    <div class="card">
+    <div class="card advanced-only">
       <h3>上下文与成本治理</h3>
       <div class="config-meta">
         所有 token 与耗时都是<b>估算</b>（有模型返回的 usage 时以 usage 为准）；估算值会标注「估算」，不会伪装成精确值。
@@ -222,7 +225,7 @@
     </div>
 
     <!-- 长期记忆 -->
-    <div class="card">
+    <div class="card" data-anchor="memory">
       <div class="browser-head">
         <h3>长期记忆（{{ memories.length }}）</h3>
         <button class="btn sm" @click="loadMemories">刷新</button>
@@ -244,13 +247,7 @@
         </div>
       </div>
       <div class="mem-add">
-        <span class="select-wrap">
-          <select v-model="memForm.kind" class="mini-select">
-            <option value="preference">偏好</option>
-            <option value="fact">事实</option>
-            <option value="note">备注</option>
-          </select>
-        </span>
+        <AppSelect v-model="memForm.kind" :options="MEM_KIND_OPTIONS" mini />
         <input v-model="memForm.content" maxlength="500" placeholder="例如：回答默认用中文，代码用 Python" @keydown.enter="addMemory" />
         <button class="btn primary" :disabled="!memForm.content.trim()" @click="addMemory">记住</button>
       </div>
@@ -338,10 +335,25 @@
 </template>
 
 <script setup>
-import { reactive, ref, computed, onMounted } from 'vue'
+import { reactive, ref, computed, onMounted, watch } from 'vue'
 import { api } from '../api/client'
 import AppIcon from '../components/AppIcon.vue'
+import AppSelect from '../components/AppSelect.vue'
+import QuickSetupCard from '../components/QuickSetupCard.vue'
 import { confirmDialog } from '../utils/confirm'
+import { isNovice, setAppMode } from '../utils/appMode'
+import { openOnboarding, uiRefresh } from '../utils/setupBus'
+
+const MODEL_KIND_OPTIONS = [
+  { value: 'chat', label: '对话模型' },
+  { value: 'embedding', label: '向量模型（知识库混合检索用）' },
+  { value: 'vision', label: '视觉模型（桌面截屏用）' }
+]
+const MEM_KIND_OPTIONS = [
+  { value: 'preference', label: '偏好' },
+  { value: 'fact', label: '事实' },
+  { value: 'note', label: '备注' }
+]
 
 const PRESET_GROUPS = [
   { key: 'chat', label: '对话模型' },
@@ -582,6 +594,10 @@ function notifySec(text, type = 'info') {
   if (text) setTimeout(() => { if (sec.text === text) sec.text = '' }, 4500)
 }
 
+function toggleMode() {
+  setAppMode(isNovice.value ? 'advanced' : 'novice')
+}
+
 function fmtTime(iso) {
   if (!iso) return '—'
   const d = new Date(iso)
@@ -743,11 +759,11 @@ async function saveShell() {
   }
   secBusy.value = true
   try {
-    const res = await api.put('/shell-config', { enabled: shell.enabled, allowlist })
-    Object.assign(shell, res)
-    shellText.value = (res.allowlist || []).join(', ')
+    const res = await api.post('/setup/shell', { enabled: shell.enabled, allowlist })
+    Object.assign(shell, res.shell)
+    shellText.value = (res.shell.allowlist || []).join(', ')
     notifySec(
-      res.enabled ? '命令执行配置已保存；别忘了在「工具」页打开 shell_exec 开关' : '命令执行总开关已关闭',
+      res.enabled ? '命令执行已开启并生效（工具开关已自动同步）' : '命令执行已关闭',
       'success'
     )
   } catch (e) {
@@ -828,5 +844,11 @@ onMounted(() => {
   loadMemories()
   loadGovernance()
   loadMcp()
+})
+
+watch(uiRefresh, () => {
+  load()
+  loadMcp()
+  loadMemories()
 })
 </script>

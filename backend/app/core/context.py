@@ -68,6 +68,11 @@ class RunContext:
         """
         from app.core import governance
 
+        # 低风险小事直接执行，不再弹确认卡片（新建/追加小文件、生成新交付物、截图、窗口切换等）；
+        # 覆盖、删除、移动、大文件写入、命令/代码执行、桌面输入、联网等高风险操作仍逐次确认。
+        if risk == "low":
+            return {"decision": "approve", "auto": True}
+
         # 仅低风险操作允许「批准并记住此类操作」，且只对当前会话生效
         if remember_key and self.session_id and await governance.is_remembered(self.session_id, remember_key):
             return {"decision": "approve", "remembered": True}

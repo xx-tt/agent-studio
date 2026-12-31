@@ -11,19 +11,19 @@
       <div class="browser-head">
         <h3>工具调用日志（{{ rows.length }}）</h3>
         <div class="browser-tools">
-          <span class="select-wrap">
-            <select v-model="toolFilter" class="mini-select" @change="loadAudit">
-              <option value="">全部工具</option>
-              <option v-for="t in TOOL_OPTIONS" :key="t" :value="t">{{ t }}</option>
-            </select>
-          </span>
-          <span class="select-wrap">
-            <select v-model.number="limit" class="mini-select" @change="loadAudit">
-              <option :value="50">最近 50 条</option>
-              <option :value="100">最近 100 条</option>
-              <option :value="300">最近 300 条</option>
-            </select>
-          </span>
+          <AppSelect
+            v-model="toolFilter"
+            :options="toolOptions"
+            mini
+            placeholder="全部工具"
+            @change="loadAudit"
+          />
+          <AppSelect
+            v-model="limit"
+            :options="LIMIT_OPTIONS"
+            mini
+            @change="loadAudit"
+          />
           <button class="btn sm" @click="refreshAll">刷新</button>
         </div>
       </div>
@@ -102,9 +102,16 @@
 </template>
 
 <script setup>
-import { ref, reactive, onMounted } from 'vue'
+import { ref, reactive, computed, onMounted } from 'vue'
 import { api } from '../api/client'
 import CopyButton from '../components/CopyButton.vue'
+import AppSelect from '../components/AppSelect.vue'
+
+const LIMIT_OPTIONS = [
+  { value: 50, label: '最近 50 条' },
+  { value: 100, label: '最近 100 条' },
+  { value: 300, label: '最近 300 条' }
+]
 
 const TOOL_OPTIONS = [
   'fs_list', 'fs_read', 'fs_search', 'fs_write', 'fs_delete', 'fs_move',
@@ -118,6 +125,7 @@ const rows = ref([])
 const changes = ref([])
 const loadingAudit = ref(true)
 const toolFilter = ref('')
+const toolOptions = computed(() => [{ value: '', label: '全部工具' }, ...TOOL_OPTIONS.map((t) => ({ value: t, label: t }))])
 const limit = ref(100)
 const onlyActive = ref(true)
 const expanded = ref(null)

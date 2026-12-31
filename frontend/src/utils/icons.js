@@ -20,6 +20,7 @@ export const TOOL_ICONS = {
   browser_screenshot: 'image',
   browser_extract: 'browserExtract',
   create_artifact: 'artifact',
+  docx_edit: 'edit',
   plan_task: 'plan',
   update_plan: 'plan',
   remember: 'brain',

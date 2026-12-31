@@ -138,10 +138,22 @@
             <div class="artifact-title">{{ artifactInfo.title || artifactInfo.path }}</div>
             <div class="artifact-sub">{{ artifactInfo.path }}<template v-if="artifactInfo.size"> · {{ formatSize(artifactInfo.size) }}</template></div>
           </div>
-          <button class="btn sm primary" @click.stop.prevent="$emit('preview', artifactInfo)">
-            <AppIcon name="eye" :stroke-width="2" /> 预览
-          </button>
+          <div class="artifact-actions">
+            <button v-if="canOpenLocal" class="btn sm primary" :disabled="actionBusy" title="用本机默认程序打开" @click.stop.prevent="openLocal">
+              <AppIcon name="appWindow" :stroke-width="1.8" /> 用本机程序打开
+            </button>
+            <button v-if="canReveal" class="btn sm" :disabled="actionBusy" title="在文件夹中显示" @click.stop.prevent="reveal">
+              <AppIcon name="folder" :stroke-width="1.8" /> 打开所在文件夹
+            </button>
+            <button class="btn sm" :disabled="actionBusy" title="下载原文件" @click.stop.prevent="download">
+              <AppIcon name="arrowDown" :stroke-width="1.8" /> 下载
+            </button>
+            <button class="icon-btn" title="界面内预览" @click.stop.prevent="$emit('preview', artifactInfo)">
+              <AppIcon name="eye" :stroke-width="1.8" />
+            </button>
+          </div>
         </div>
+        <div v-if="actionError" class="artifact-action-error">{{ actionError }}</div>
       </div>
 
       <!-- 命令执行 -->
@@ -246,7 +258,7 @@
 import { computed, ref } from 'vue'
 import AppIcon from './AppIcon.vue'
 import CopyButton from './CopyButton.vue'
-import { api } from '../api/client'
+import { api, fetchBlob } from '../api/client'
 import { artifactIcon } from '../utils/icons'
 
 const props = defineProps({
@@ -263,11 +275,84 @@ const isPlan = computed(() => ['plan_task', 'update_plan'].includes(props.tc.nam
 const isRead = computed(() => props.tc.name === 'fs_read' && env.value && env.value.ok)
 const isBrowserTool = computed(() => String(props.tc.name || '').startsWith('browser_'))
 
+const actionBusy = ref(false)
+const actionError = ref('')
+const canOpenLocal = computed(() => !!(window.agentRuntime && window.agentRuntime.openFile))
+const canReveal = computed(() => !!(window.agentRuntime && window.agentRuntime.showItem))
+
 const artRaw = computed(() => {
   const d = data.value
   if (!d || !d.preview || !d.preview.id) return null
-  return { ...d.preview, path: d.path || d.preview.path, size: d.size || d.preview.size, title: d.title || d.preview.title }
+  return {
+    ...d.preview,
+    path: d.path || d.preview.path,
+    size: d.size || d.preview.size,
+    title: d.title || d.preview.title,
+    abs_path: d.abs_path || d.preview.abs_path || '',
+  }
 })
+
+async function resolveAbsPath() {
+  const art = artifactInfo.value
+  if (!art || !art.id) return ''
+  if (art.abs_path) return art.abs_path
+  const info = await api.get(`/artifacts/${art.id}/preview`)
+  return info.abs_path || ''
+}
+
+async function openLocal() {
+  if (actionBusy.value || !artifactInfo.value) return
+  actionBusy.value = true
+  actionError.value = ''
+  try {
+    const abs = await resolveAbsPath()
+    if (!abs) throw new Error('无法定位文件绝对路径')
+    const ok = await window.agentRuntime.openFile(abs)
+    if (!ok) throw new Error('本机打开失败，请检查文件是否仍存在')
+  } catch (e) {
+    actionError.value = `打开失败：${e.message || e}`
+  } finally {
+    actionBusy.value = false
+  }
+}
+
+async function reveal() {
+  if (actionBusy.value || !artifactInfo.value) return
+  actionBusy.value = true
+  actionError.value = ''
+  try {
+    const abs = await resolveAbsPath()
+    if (!abs) throw new Error('无法定位文件绝对路径')
+    const ok = await window.agentRuntime.showItem(abs)
+    if (!ok) throw new Error('无法定位到该文件')
+  } catch (e) {
+    actionError.value = `定位失败：${e.message || e}`
+  } finally {
+    actionBusy.value = false
+  }
+}
+
+async function download() {
+  const art = artifactInfo.value
+  if (actionBusy.value || !art || !art.id) return
+  actionBusy.value = true
+  actionError.value = ''
+  try {
+    const blob = await fetchBlob(`/artifacts/${art.id}/file`)
+    const url = URL.createObjectURL(blob)
+    const a = document.createElement('a')
+    a.href = url
+    a.download = art.title || art.path || 'artifact'
+    document.body.appendChild(a)
+    a.click()
+    a.remove()
+    setTimeout(() => URL.revokeObjectURL(url), 5000)
+  } catch (e) {
+    actionError.value = `下载失败：${e.message || e}`
+  } finally {
+    actionBusy.value = false
+  }
+}
 const artifactInfo = computed(() => {
   const a = artRaw.value
   if (!a) return null

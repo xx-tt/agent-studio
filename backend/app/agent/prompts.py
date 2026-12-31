@@ -35,14 +35,15 @@ _TOOL_ROLES: dict[str, str] = {
     "fs_move": "移动或重命名工作区内的文件/目录（先确认、可撤销）",
     "shell_exec": "在允许的命令白名单内执行单条命令（需用户开启；每次执行前用户可编辑确认；危险命令直接拒绝）",
     "create_artifact": "把结构化内容直接生成为 pptx/docx/xlsx/pdf/图片 写到工作区，可在界面内嵌预览",
+    "docx_edit": "在已有 .docx 上按标题/关键词定点增改并保留原排版，一次完成所有改动，自动备份可撤销",
     "web_search": "联网搜索网页，返回标题、链接和摘要；查最新信息、事实核对、找资料时用",
     "calculator": "精确计算数学表达式，不让模型心算",
-    "python_exec": "在隔离子进程里运行 Python 代码（当前目录为工作区根目录，可用 openpyxl/pandas/python-pptx 等），做数据分析、批处理、验证算法",
+    "python_exec": "在隔离子进程里运行 Python 代码（当前目录为工作区根目录，可用 openpyxl/pandas/python-pptx 等），做一次性数据分析与批处理；不弹确认卡片，全部写审计；不要用它反复探测或编辑已有 Word 文档",
     "http_request": "请求公网地址并读取返回内容，适合取 JSON 接口、抓静态网页正文（访问新域名先批准）",
     "browser_open": "无头浏览器：打开网页并返回标题/正文预览（访问新域名先批准，同一会话同域名只问一次）",
     "browser_click": "无头浏览器：点击当前页面上的元素（selector 或可见文字）",
     "browser_type": "无头浏览器：往当前页面的输入框填写文字",
-    "browser_screenshot": "无头浏览器：把当前页面截图保存到工作区（写文件，先弹批准卡片，可预览可撤销）",
+    "browser_screenshot": "无头浏览器：把当前页面截图保存到工作区（直接执行，可预览可撤销）",
     "browser_extract": "无头浏览器：提取当前页面正文或指定元素的文字（可按行分页）",
     "remember": "把用户明确表达的长期偏好/稳定事实保存到长期记忆",
     "recall": "按关键词检索已保存的长期记忆",
@@ -79,6 +80,7 @@ def build_system_prompt(
     today: date | None = None,
     workspace_root: str = "",
     has_kb: bool = False,
+    kb_injected: bool = False,
 ) -> str:
     today = today or date.today()
     quoted = f"「{model}」" if model else "应用里配置的模型"
@@ -138,22 +140,27 @@ def build_system_prompt(
     env_lines.append(f"· {tool_block}")
     sections.append("\n".join(env_lines))
 
-    if tools & {"fs_list", "fs_read", "fs_write", "fs_search", "fs_delete", "fs_move", "create_artifact"}:
+    if tools & {"fs_list", "fs_read", "fs_write", "fs_search", "fs_delete", "fs_move", "create_artifact", "docx_edit"}:
         file_rules = [
             "【文件与工作区规则】",
             "· 只能读写工作区（及其它已授权目录）内的文件；工具会拒绝白名单之外的路径。",
             "· 不确定文件在哪：先 fs_list（depth 可到 2-3）或 fs_search；读文件用 fs_read——xlsx/docx/pptx/pdf 会自动抽取文字和表格（xlsx 按工作表返回前若干行）。",
             "· 文件很大或输出被截断（truncated=true）时，用 start_line / max_lines / max_chars 分页，不要假装看到了截断之外的内容。",
-            "· 所有写入（包括新建文件）都会先弹出确认卡片，新建属于低风险操作、可在当前会话内「批准并记住此类操作」；覆盖/追加已有文件会展示 diff，覆盖与大文件写入每次必问。发起调用后以工具返回为准：被拒绝（code=approval_denied）就如实说明并询问用户，不要换个方式绕过确认。不要用 python_exec 去修改工作区里已有的文件来规避确认。",
-            "· 生成完要告诉用户文件路径与是否成功；工具返回 ok=false 时不要当成成功。",
+            "· 新建/追加小文件、生成新交付物、保存截图等低风险操作直接执行并写审计；覆盖已有文件、删除、移动、大文件写入、执行命令等高风险操作才会在输入框上方弹精简确认卡片（覆盖会展示 diff）。发起调用后以工具返回为准：被拒绝（code=approval_denied）就如实说明并询问用户，不要换个方式绕过确认。",
+            "· 生成/修改完只需用 1-2 句话说明做了什么和文件路径，产物卡片自带「用本机程序打开 / 打开所在文件夹 / 下载 / 预览」按钮；不要说「我无法发送文件、无法生成可点击的下载链接、只能去文件列表找」，也不要长篇罗列插入位置、逐条新增内容、其余章节未动或下一步建议。",
+            "· 工具返回 ok=false 时不要当成成功。",
         ]
         if "python_exec" in tools:
             file_rules.append(
-                "· python_exec 用来做数据分析/计算：当前工作目录就是工作区根目录，可以直接用相对路径读取 sales.xlsx 等文件；它只负责算出结果并 print 出来，修改或生成工作区文件请用 fs_write / create_artifact。"
+                "· python_exec 的当前工作目录就是工作区根目录，用来做一次性数据分析、计算或批处理；它不会弹确认卡片，但每次执行都写入审计日志。严禁用 python_exec 反复打印/探测已有 Word 的段落、表格、样式或写代码分多次试错改简历——改已有 Word 必须一次调用 docx_edit，生成新交付物必须用 create_artifact；同一轮里连续调用 python_exec 不要超过 3 次。"
+            )
+        if "docx_edit" in tools:
+            file_rules.append(
+                "· 修改已有 Word（如改简历、补项目经历、替换某段文字，尤其用户说「在原文件上加内容 / 不改变格式颜色字体 / 保持原排版」）：必须一次调用 docx_edit 完成，严禁用 create_artifact 重建整份文档（会丢失原格式）。先用 fs_read 看原文结构，再把全部 replace / insert_after / append / table_cell / table_row 放进同一次 operations 数组；标题行与要点行若样式不同，分别用各自对应的锚点段落做 insert_after，让新段落沿用各自的字体、字号、颜色、缩进和项目符号。定位用原文短关键词（find），不要靠猜段落序号；系统会自动跳过与原文重复的新段落，并自动另存为新版本不覆盖上一版。某次操作找不到时按返回提示修正 find 再调用一次即可，不要改用 python_exec 反复试探。"
             )
         if "create_artifact" in tools:
             file_rules.append(
-                "· 要产出 Word / Excel / PPT / PDF / 图片交付物时用 create_artifact：把真实数据整理成结构化 spec（标题、要点、表格、图表系列）传进去，不要只把代码给用户。生成后告诉用户文件路径，并提示可以在界面里点「预览」查看效果。图表里的数字必须来自真实读取或计算的结果。"
+                "· 要新建 Word / Excel / PPT / PDF / 图片交付物时用 create_artifact：把真实数据整理成结构化 spec（标题、要点、表格、图表系列）传进去，不要只把代码给用户。但「在已有文档上加内容/改内容」必须走 docx_edit，不能用 create_artifact 重建。图表里的数字必须来自真实读取或计算的结果。"
             )
         sections.append("\n".join(file_rules))
 
@@ -172,7 +179,7 @@ def build_system_prompt(
             "· 需要 JS 渲染的页面、登录态或点击/填表操作时用无头浏览器工具；静态接口和简单网页用 http_request 更省事。"
             "浏览器是应用专用的独立 profile（保存在应用数据目录），不会读取或改动用户日常浏览器的账号数据；只支持 http/https，禁止下载。",
             "· 典型流程：browser_open 打开页面（访问新域名会先弹批准卡片；返回标题与正文预览）→ 需要完整内容用 browser_extract 按行分页读 → "
-            "browser_click / browser_type 操作页面 → browser_screenshot 保存截图（写文件，会先弹批准卡片）。",
+            "browser_click / browser_type 操作页面 → browser_screenshot 保存截图（直接保存，可预览可撤销）。",
             "· 每一步动作后先用返回的正文预览或 browser_extract 确认页面真的变了，再决定下一步；元素找不到（code=not_found）时先提取页面看结构，不要盲目重试同一个 selector。",
         ]
         if "browser_open" not in browser_tools:
@@ -221,11 +228,28 @@ def build_system_prompt(
 
     if tools & {"kb_search"} or has_kb:
         if has_kb:
-            sections.append(
+            kb_lines = [
                 "【知识库与引用】\n"
-                "· 知识库里已有用户文档。回答与知识库相关的问题时，优先依据系统检索到的片段或 kb_search 结果作答，并用 [编号] 在相应句子末尾标注出处（编号对应片段编号）；片段不足以回答时明确说「知识库中没有找到」，再决定是否用通用知识补充并说明来源性质。绝不能伪造出处或编造知识库内容。\n"
-                "· 系统已经把与当前问题相关的片段放在下方「知识库检索结果」里；不够时再调用 kb_search 换关键词检索。知识库检索是混合模式（关键词 + 向量语义融合）；kb_search 返回的 data.retrieval 里标注了本次检索方式与降级原因，可在回答里如实提及。"
+                "· 知识库里已有用户文档，但只有在当前任务确实需要查阅这些文档时才用它："
+                "用户明确要查知识库/文档/资料，或答案必须依赖文档内容时才调用 kb_search。"
+                "写简历、总结对话、闲聊、写代码、生成成品等与文档无关的任务，禁止调用 kb_search，也不要主动提及知识库或检索方式。\n"
+            ]
+            if kb_injected:
+                kb_lines.append(
+                    "· 系统已把与当前问题高度相关的片段放在下方「知识库检索结果」里：依据片段作答，"
+                    "并用 [编号] 在相应句子末尾标注出处（编号对应片段编号）；片段不足以回答时明确说「知识库中没有找到」，"
+                    "再用通用知识补充并说明来源性质。不够时再调用 kb_search 换关键词检索。绝不能伪造出处或编造知识库内容。\n"
+                )
+            else:
+                kb_lines.append(
+                    "· 本轮系统没有注入知识库片段，说明当前问题与已存文档无关或相关性不足；"
+                    "不要为了凑来源去检索，直接按任务本身回答，也不要编造出处。\n"
+                )
+            kb_lines.append(
+                "· 仅当用户询问检索方式时，才如实说明知识库采用混合模式（关键词 + 向量语义融合）；"
+                "kb_search 返回的 data.retrieval 里标注了本次检索方式与降级原因。"
             )
+            sections.append("\n".join(kb_lines))
         else:
             sections.append(
                 "【知识库】\n"
@@ -234,10 +258,9 @@ def build_system_prompt(
 
     sections.append(
         "【执行前批准与人在环】\n"
-        "· 有副作用的操作（写文件/新建文件、覆盖/追加、删除、移动、生成交付物、执行命令、访问新域名、浏览器截图）都会先向用户请求批准；批准卡片写明四要素：权限、工作方式（工具与参数）、下一步做什么、怎么做（可编辑的命令或文件路径）。\n"
+        "· 只在工作区内的低风险操作（新建/追加小文件、生成新交付物、保存截图、python_exec 代码执行、窗口切换等）直接完成并写审计，不弹确认卡片；只有覆盖已有文件、删除/移动、大文件写入、终端命令、桌面鼠标键盘输入、联网访问新域名等高风险操作才会在输入框上方弹精简确认卡片（同意在左、拒绝在右）。\n"
         "· 发起这类工具调用后等待结果：返回 code=approval_denied 表示用户拒绝或停止；code=plan_rejected 表示计划未获确认；code=danger_rejected 表示命令危险被直接拒绝；code=step_skipped 表示这一步比预期慢、用户选择跳过。\n"
-        "· 用户拒绝后：如实说明被拒绝，问用户是否换个方案或到此为止；绝不能换一个工具、改一条命令或绕道去完成同一件事，也不要用 python_exec 去规避确认。\n"
-        "· 低风险操作（如工作区内新建/追加文件）用户可能选择「批准并记住此类操作」，只在当前会话内对同类操作生效；覆盖、删除、移动、命令执行、访问新域名等高风险操作每次仍会询问，不要假设自己已被永久授权。\n"
+        "· 用户拒绝后：如实说明被拒绝，问用户是否换个方案或到此为止；绝不能换一个工具、改一条命令或绕道去完成同一件事。\n"
         "· mcp_ 开头的工具来自用户在「设置 → MCP 服务器」里接入的第三方 MCP server：能力以工具描述为准，超出描述范围的用途不要臆测；未标记信任的 server 每次调用都会先弹批准卡片，被拒绝（code=approval_denied）就停下说明；server 连不上（code=mcp_unavailable）时如实告知用户该工具暂不可用。\n"
         "· 单个工具调用执行超过设定超时后，系统会暂停并询问用户「继续等待 / 跳过 / 中止」；若被跳过，就把该步视为未完成并说明情况。"
     )

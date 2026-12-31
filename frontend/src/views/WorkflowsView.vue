@@ -9,7 +9,15 @@
 
     <div v-if="notice.text" class="notice" :class="notice.type">{{ notice.text }}</div>
 
-    <div class="card">
+    <div class="wf-view-tabs" data-anchor="workflows">
+      <button class="wf-view-tab" :class="{ active: view === 'list' }" @click="switchView('list')">步骤列表</button>
+      <button class="wf-view-tab" :class="{ active: view === 'canvas' }" @click="switchView('canvas')">画布视图</button>
+      <span class="wf-view-hint">同一个工作流，两种编辑方式：列表适合快速写步骤，画布适合拖节点连线</span>
+    </div>
+
+    <CanvasView v-if="view === 'canvas'" embedded data-anchor="canvas" />
+
+    <div v-else class="card">
       <div class="browser-head">
         <h3>全部工作流（{{ workflows.length }}）</h3>
         <div class="browser-tools">
@@ -125,13 +133,25 @@
 </template>
 
 <script setup>
-import { ref, reactive, onMounted } from 'vue'
-import { useRouter } from 'vue-router'
+import { ref, reactive, onMounted, watch } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
 import { api } from '../api/client'
 import AppIcon from '../components/AppIcon.vue'
+import CanvasView from './CanvasView.vue'
 import { confirmDialog } from '../utils/confirm'
+import { uiNavigate, uiRefresh } from '../utils/setupBus'
 
 const router = useRouter()
+const route = useRoute()
+const view = ref(route.query.view === 'canvas' ? 'canvas' : 'list')
+
+function switchView(next) {
+  view.value = next
+  const q = { ...route.query }
+  if (next === 'canvas') q.view = 'canvas'
+  else delete q.view
+  router.replace({ path: '/workflows', query: q })
+}
 const workflows = ref([])
 const toolNames = ref([])
 const loading = ref(true)
@@ -273,7 +293,8 @@ async function run() {
 }
 
 function toCanvas(w) {
-  router.push({ path: '/canvas', query: { wf: w.id } })
+  view.value = 'canvas'
+  router.push({ path: '/workflows', query: { view: 'canvas', wf: w.id } })
 }
 
 async function remove(w) {
@@ -294,6 +315,19 @@ async function remove(w) {
 }
 
 onMounted(() => {
+  load()
+  loadTools()
+})
+
+watch(() => route.query.view, (v) => {
+  view.value = v === 'canvas' ? 'canvas' : 'list'
+})
+
+watch(uiNavigate, (req) => {
+  if (req && req.anchor === 'canvas' && view.value !== 'canvas') switchView('canvas')
+})
+
+watch(uiRefresh, () => {
   load()
   loadTools()
 })

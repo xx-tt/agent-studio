@@ -53,6 +53,7 @@ def message_out(m: Message) -> dict:
     complexity: dict | None = None
     cum_tokens: int | None = None
     context_info: dict | None = None
+    attachments: list[dict] = []
     try:
         meta = json.loads(m.meta or "{}")
         if isinstance(meta, dict):
@@ -65,6 +66,7 @@ def message_out(m: Message) -> dict:
             complexity = meta.get("complexity")
             cum_tokens = meta.get("cum_tokens")
             context_info = meta.get("context")
+            attachments = meta.get("attachments") or []
     except Exception:  # noqa: BLE001
         pass
     return {
@@ -80,16 +82,20 @@ def message_out(m: Message) -> dict:
         "complexity": complexity,
         "cum_tokens": cum_tokens,
         "context": context_info,
+        "attachments": attachments,
         "created_at": m.created_at.isoformat() if m.created_at else None,
     }
 
 
 @router.get("")
 async def list_sessions(db: AsyncSession = Depends(get_db)) -> list[dict]:
+    from app.db.kv import kv_get
+
+    hidden_id = await kv_get(db, "assistant.session_id")
     rows = (
         await db.execute(select(ChatSession).order_by(desc(ChatSession.updated_at)))
     ).scalars().all()
-    return [session_out(s) for s in rows]
+    return [session_out(s) for s in rows if s.id != hidden_id]
 
 
 @router.post("", status_code=201)

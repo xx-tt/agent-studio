@@ -88,6 +88,32 @@ BUILDER_SEQ = [
 
 def plan_for(text: str, tools_after: int):
     t = text or ""
+    if "助手配置验收" in t:
+        seq = [
+            ("tool", "setup_status", {}),
+            ("text", "已检查当前配置，正在帮你完成设置。"),
+        ]
+        return seq[min(tools_after, len(seq) - 1)]
+    if "助手带路验收" in t:
+        return ("tool", "setup_navigate", {"target": "切换模型"})
+    if "助手切换模型验收" in t:
+        return ("tool", "setup_switch_model", {"query": "C"})
+    if "助手搭建验收" in t:
+        seq = [
+            ("tool", "setup_list_items", {"what": "models"}),
+            ("tool", "setup_skill", {"action": "create", "name": "助手建的技能", "kind": "prompt",
+                                     "prompt": "按步骤整理资料并输出要点清单。"}),
+            ("tool", "setup_workflow", {"action": "create", "name": "助手建的工作流",
+                                        "steps": ["读取 {主题=周报} 资料", "整理成要点并输出结论"]}),
+            ("tool", "setup_kb_build", {"action": "status"}),
+            ("text", "盘点、技能、工作流和知识库状态都已就绪。"),
+        ]
+        return seq[min(tools_after, len(seq) - 1)]
+    if "连续代码保护验收" in t:
+        seq = [
+            ("tool", "python_exec", {"code": f"print('probe_{i}')"}) for i in range(7)
+        ] + [("text", "已停止重复代码试探，直接给出结论。")]
+        return seq[min(tools_after, len(seq) - 1)]
     if "循环轮次 R" in t:
         import re as _re
         m = _re.search(r"循环轮次 R(\d+)", t)

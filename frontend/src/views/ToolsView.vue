@@ -3,7 +3,7 @@
     <header class="page-head">
       <h2>工具</h2>
       <p class="page-sub">
-        每个工具单独开关，保存后立即生效并持久化。只读类（列目录 / 读取 / 搜索 / 知识库检索）默认开启；写入类默认开启但每次调用前都会弹批准卡片；命令执行与浏览器默认关闭，需手动开启。关闭的工具不会出现在模型的工具列表和系统提示里。
+        每个工具单独开关，保存后立即生效并持久化。只读类（列目录 / 读取 / 搜索 / 知识库检索）与编辑已有 Word（docx_edit）默认开启，低风险操作直接执行并写审计；覆盖、删除、移动、终端命令等高风险操作才弹精简确认卡片。命令执行与浏览器默认关闭，需手动开启。关闭的工具不会出现在模型的工具列表和系统提示里。
       </p>
     </header>
 
@@ -13,7 +13,7 @@
     <div v-else-if="tools.length === 0" class="card"><div class="empty-tip">还没有可用工具。</div></div>
 
     <template v-else>
-      <div v-for="g in groups" :key="g.key" class="card">
+      <div v-for="(g, gi) in groups" :key="g.key" class="card" :data-anchor="gi === 0 ? 'tools' : undefined">
         <h3>{{ g.label }} <span class="tag">{{ g.items.length }}</span></h3>
         <div v-for="t in g.items" :key="t.name" class="config-row tool-item">
           <span class="tool-ico" :class="{ on: t.enabled }"><AppIcon :name="toolIcon(t.name)" :stroke-width="1.8" /></span>
@@ -42,9 +42,10 @@
       <h3>说明</h3>
       <div class="config-meta">
         文件工具（列目录 / 读取 / 搜索 / 写入 / 删除 / 移动）只能访问「工作区」及你在设置里额外授权的目录；
-        写文件（含新建）、删除、移动、生成交付物、执行命令、浏览器访问新域名与截图前都会弹出确认卡片（权限 / 工作方式 / 下一步 / 怎么做），
-        写入前自动备份，改动可在对话任务面板或审计页撤销；新建文件等低风险操作可在当前会话内「批准并记住此类操作」，覆盖、删除、命令执行、访问新域名等高风险操作每次必问。
-        命令执行默认关闭，需要先在设置里打开总开关并配置允许的命令名（如 git / python / npm）；危险命令永远直接拒绝。
+        新建/追加小文件、生成新交付物、保存截图、Python 代码执行（python_exec）等低风险操作直接完成并写审计，不弹确认卡片；
+        覆盖已有文件、删除、移动、大文件写入、终端命令、桌面鼠标键盘输入、浏览器访问新域名等高风险操作才会在输入框上方弹精简确认卡片（同意在左、拒绝在右）。
+        文件写入前自动备份，改动可在对话任务面板或审计页撤销。
+        命令执行默认关闭，在「设置 → 命令执行」打开并保存即同时开启工具，无需二次开关；白名单只填命令名（如 git / python / npm），危险命令永远直接拒绝。
         浏览器工具是五个独立工具（打开 / 点击 / 填写 / 截图 / 提取正文），默认全部关闭，使用独立会话（不碰你本机浏览器的登录状态）；产物生成会把 docx / xlsx / pptx / pdf / 图片直接写进工作区。
         MCP 工具（mcp_ 开头）来自「设置 → MCP 服务器」里接入的第三方服务：先在设置页连接成功才会出现在这里；未标记信任的 server 每次调用都会先弹批准卡片，可在设置页按 server 整体停用或标记信任。
         工具开关保存在本机数据库，重启后仍然生效。
@@ -54,10 +55,11 @@
 </template>
 
 <script setup>
-import { ref, computed, onMounted } from 'vue'
+import { ref, computed, onMounted, watch } from 'vue'
 import { api } from '../api/client'
 import AppIcon from '../components/AppIcon.vue'
 import { toolIcon } from '../utils/icons'
+import { uiRefresh } from '../utils/setupBus'
 
 const CATEGORY_LABELS = [
   { key: 'files', label: '文件' },
@@ -79,6 +81,7 @@ const groups = computed(() => {
   const order = CATEGORY_LABELS.map((c) => c.key)
   const byCat = new Map()
   for (const t of tools.value) {
+    if (t.category === 'setup') continue
     const key = order.includes(t.category) ? t.category : 'other'
     if (!byCat.has(key)) byCat.set(key, [])
     byCat.get(key).push(t)
@@ -87,6 +90,7 @@ const groups = computed(() => {
   for (const c of CATEGORY_LABELS) {
     if (byCat.has(c.key)) out.push({ key: c.key, label: c.label, items: byCat.get(c.key) })
   }
+  // setup_* 是悬浮助手的内部操作工具，不在普通工具页暴露开关
   if (byCat.has('other')) out.push({ key: 'other', label: '其它', items: byCat.get('other') })
   return out
 })
@@ -118,4 +122,5 @@ async function toggle(t) {
 }
 
 onMounted(load)
+watch(uiRefresh, () => load())
 </script>

@@ -4,7 +4,6 @@ import WorkspaceView from './views/WorkspaceView.vue'
 import KnowledgeView from './views/KnowledgeView.vue'
 import WorkflowsView from './views/WorkflowsView.vue'
 import SkillsView from './views/SkillsView.vue'
-import CanvasView from './views/CanvasView.vue'
 import ToolsView from './views/ToolsView.vue'
 import AuditView from './views/AuditView.vue'
 import SettingsView from './views/SettingsView.vue'
@@ -16,7 +15,7 @@ const routes = [
   { path: '/knowledge', component: KnowledgeView },
   { path: '/workflows', component: WorkflowsView },
   { path: '/skills', component: SkillsView },
-  { path: '/canvas', component: CanvasView },
+  { path: '/canvas', redirect: (to) => ({ path: '/workflows', query: { ...to.query, view: 'canvas' } }) },
   { path: '/tools', component: ToolsView },
   { path: '/audit', component: AuditView },
   { path: '/settings', component: SettingsView }

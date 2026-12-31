@@ -80,9 +80,9 @@ def _norm(p: Path) -> str:
 
 def is_within(path: Path, root: Path) -> bool:
     try:
-        return _norm(path.resolve()) == _norm(root) or _norm(path.resolve()).startswith(
-            _norm(root) + os.sep
-        )
+        p = _norm(path.resolve())
+        r = _norm(root.resolve())
+        return p == r or p.startswith(r + os.sep)
     except OSError:
         return False
 

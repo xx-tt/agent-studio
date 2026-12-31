@@ -281,6 +281,17 @@ ipcMain.handle('show-item', (_event, p) => {
   return false
 })
 
+ipcMain.handle('open-file', async (_event, p) => {
+  if (typeof p !== 'string' || !p || !path.isAbsolute(p)) return false
+  const full = path.resolve(p)
+  // 只允许打开应用根目录（数据/下载/工作区）内的文件，避免被用来探测任意系统路径
+  const rootDir = path.resolve(resolveRootDir())
+  if (full !== rootDir && !full.startsWith(rootDir + path.sep)) return false
+  if (!fs.existsSync(full) || fs.statSync(full).isDirectory()) return false
+  const err = await shell.openPath(full)
+  return !err
+})
+
 ipcMain.handle('open-external', (_event, url) => {
   if (/^https?:\/\//i.test(url)) {
     shell.openExternal(url)

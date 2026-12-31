@@ -11,7 +11,7 @@
     <div v-if="notice.text" class="notice" :class="notice.type">{{ notice.text }}</div>
 
     <!-- 上传与导入 -->
-    <div class="card">
+    <div class="card" data-anchor="kb-upload">
       <h3>添加文档</h3>
       <div class="kb-add-grid">
         <label
@@ -40,7 +40,7 @@
     </div>
 
     <!-- 检索测试 -->
-    <div class="card">
+    <div class="card" data-anchor="kb-search">
       <h3>检索测试</h3>
       <div class="kb-from-row">
         <input v-model="query" placeholder="输入问题或关键词，看看能检索到哪些片段" @keydown.enter="search" />
@@ -61,7 +61,7 @@
     </div>
 
     <!-- 文档列表 -->
-    <div class="card">
+    <div class="card" data-anchor="kb-docs">
       <div class="browser-head">
         <h3>已索引文档（{{ docs.length }}）</h3>
         <button class="btn sm" @click="loadDocs">刷新</button>
@@ -102,11 +102,12 @@
 </template>
 
 <script setup>
-import { ref, reactive, computed, onMounted } from 'vue'
+import { ref, reactive, computed, onMounted, watch } from 'vue'
 import { api, uploadFile } from '../api/client'
 import AppIcon from '../components/AppIcon.vue'
 import CopyButton from '../components/CopyButton.vue'
 import { confirmDialog } from '../utils/confirm'
+import { uiRefresh } from '../utils/setupBus'
 
 const docs = ref([])
 const loading = ref(true)
@@ -271,6 +272,11 @@ async function remove(d) {
 }
 
 onMounted(() => {
+  loadDocs()
+  loadEmbStatus()
+})
+
+watch(uiRefresh, () => {
   loadDocs()
   loadEmbStatus()
 })

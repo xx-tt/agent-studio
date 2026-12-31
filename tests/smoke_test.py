@@ -85,9 +85,9 @@ def parse_sse(lines):
             pass
 
 
-def stream_chat(client: httpx.Client, session_id: str, content: str, on_event=None):
+def stream_chat(client: httpx.Client, session_id: str, content: str, on_event=None, attachments=None):
     events = []
-    with client.stream("POST", f"/api/sessions/{session_id}/chat", json={"content": content}, timeout=90) as res:
+    with client.stream("POST", f"/api/sessions/{session_id}/chat", json={"content": content, "attachments": attachments or []}, timeout=90) as res:
         if res.status_code != 200:
             return res.status_code, events
         for ev, payload in parse_sse(res.iter_lines()):
@@ -107,7 +107,10 @@ def main() -> int:
     mock_port = free_port()
     port = free_port()
     base = f"http://127.0.0.1:{port}"
-    mock = subprocess.Popen([str(PY), str(MOCK), str(mock_port)], cwd=str(ROOT), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    mock_log = tmp / "mock_requests.jsonl"
+    mock_env = dict(os.environ)
+    mock_env["MOCK_LOG"] = str(mock_log)
+    mock = subprocess.Popen([str(PY), str(MOCK), str(mock_port)], cwd=str(ROOT), env=mock_env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
     env["AGENT_LLM_BASE_URL"] = f"http://127.0.0.1:{mock_port}/v1"
     env["AGENT_LLM_API_KEY"] = "test-key-smoke"
@@ -142,12 +145,38 @@ def main() -> int:
         check("流式对话返回 200", code == 200)
         check("流式对话有 token 与 done", "token" in kinds and "done" in kinds, str(kinds[:12]))
         check("流式对话正常结束", bool(done.get("ok")), str(done)[:200])
+        steps = [p for e, p in events if e == "step"]
+        check("输出前有思考与回答步骤提示", any(s.get("phase") == "thinking" for s in steps)
+              and any(s.get("phase") == "answer" for s in steps)
+              and steps[0].get("label") == "正在思考…", str(steps)[:250])
         msgs = client.get(f"/api/sessions/{sid}/messages").json()
         check("消息落库（user + assistant）", len(msgs) >= 2 and msgs[-1]["role"] == "assistant" and "收到" in msgs[-1]["content"])
         page = client.get(f"/api/sessions/{sid}/messages?limit=1").json()
         check("消息分页 limit", len(page) == 1 and page[0]["id"] == msgs[-1]["id"])
         older = client.get(f"/api/sessions/{sid}/messages?limit=50&before={msgs[-1]['id']}").json()
         check("消息分页 before", all(m["id"] < msgs[-1]["id"] for m in older) and len(older) >= 1)
+
+        # ---------------- 附件独立传递，不污染用户正文 ----------------
+        att_path = "uploads/demo/简历.docx"
+        code, _ = stream_chat(client, sid, "丰富这个简历", attachments=[
+            {"path": att_path, "name": "简历.docx", "size": 443300}
+        ])
+        att_msgs = client.get(f"/api/sessions/{sid}/messages").json()
+        user_with_att = next((m for m in att_msgs if m["role"] == "user" and m.get("content") == "丰富这个简历"), None)
+        check("附件不拼进用户消息正文", code == 200 and user_with_att is not None
+              and "[用户上传的附件" not in user_with_att["content"], str(att_msgs)[:300])
+        check("用户消息带轻量附件清单", bool(user_with_att and user_with_att.get("attachments") == [
+            {"path": att_path, "name": "简历.docx", "size": 443300}
+        ]), str(user_with_att)[:240])
+        try:
+            req = json.loads(mock_log.read_text(encoding="utf-8").strip().splitlines()[-1])
+            lc = req.get("messages") or []
+            sys_txt = "\n".join(str(m.get("content") or "") for m in lc if m.get("role") == "system")
+            user_txts = [str(m.get("content") or "") for m in lc if m.get("role") == "user"]
+            check("附件路径仅作为后台上下文传给模型", att_path in sys_txt and "丰富这个简历" in user_txts
+                  and not any(att_path in u for u in user_txts), str(lc)[:300])
+        except (OSError, ValueError, IndexError):
+            check("附件路径仅作为后台上下文传给模型", False, "mock 日志不存在")
 
         # ---------------- 并发保护 ----------------
         other = httpx.Client(base_url=base, timeout=90)
@@ -165,7 +194,10 @@ def main() -> int:
         other.close()
         check("长回复流正常完成", result.get("code") == 200 and any(e == "done" for e, _ in result.get("events", [])))
 
-        # ---------------- 写文件审批 ----------------
+        # ---------------- 写文件审批（覆盖已有文件属高风险，必须先弹确认） ----------------
+        seed = data_dir / "workspace" / "notes" / "test.txt"
+        seed.parent.mkdir(parents=True, exist_ok=True)
+        seed.write_text("hello1\n", encoding="utf-8")
         approved = {"n": 0}
 
         def on_event(ev, payload):
@@ -183,6 +215,10 @@ def main() -> int:
         check("审批事件出现", "approval" in ev_kinds and approved["n"] == 1, str(ev_kinds)[:200])
         tool_results = [p for e, p in events if e == "tool_result"]
         check("写入工具执行成功", bool(tool_results) and not tool_results[-1].get("error"), str(tool_results)[:200])
+        tool_steps = [p for e, p in events if e == "step"]
+        check("调用工具与执行操作有步骤提示", any(s.get("phase") == "tool_call" and "正在调用" in s.get("label", "") for s in tool_steps)
+              and any(s.get("phase") == "tool_result" and "已执行" in s.get("label", "") for s in tool_steps)
+              and any(s.get("phase") == "approval" for s in tool_steps), str(tool_steps)[:300])
         target = data_dir / "workspace" / "notes" / "test.txt"
         check("文件已写入工作区", target.is_file() and "hello2" in target.read_text(encoding="utf-8"))
         audit = client.get("/api/audit?tool=fs_write").json()
@@ -196,9 +232,47 @@ def main() -> int:
         # ---------------- 产物生成与删除 ----------------
         approved["n"] = 0
         code, events = stream_chat(client, sid, "生成 xlsx 验收", on_event=on_event)
+        check("低风险新建产物不再弹审批", "approval" not in [e for e, _ in events], str([e for e, _ in events])[:200])
         arts = client.get("/api/artifacts").json()
         art = next((a for a in arts if "验收表" in (a.get("title") or "") or "验收表" in (a.get("path") or "")), None)
         check("产物生成并登记", code == 200 and art is not None, str(arts)[:200])
+        panel = client.get("/api/files/panel").json()
+        check(
+            "文件侧栏聚合接口返回上传与产物",
+            isinstance(panel.get("uploads"), list) and art is not None
+            and any(x.get("path") == art.get("path") for x in panel.get("artifacts", [])),
+            str(panel)[:240],
+        )
+        # ---------------- 文件侧栏快捷管理：重命名 / 副本 / 回收站 ----------------
+        up = client.post(
+            "/api/workspace/upload",
+            files={"file": ("panel_demo.txt", b"panel-demo-content")},
+            data={"path": "uploads/panel_demo.txt"},
+        )
+        check("上传侧栏演示文件", up.status_code == 201, up.text[:160])
+        demo = data_dir / "workspace" / "uploads" / "panel_demo.txt"
+        check("演示文件落盘", demo.is_file())
+        r = client.post("/api/files/rename", json={"path": str(demo), "name": "panel_renamed.txt"})
+        renamed = data_dir / "workspace" / "uploads" / "panel_renamed.txt"
+        check("快捷重命名成功", r.status_code == 200 and renamed.is_file() and not demo.exists(), r.text[:160])
+        r = client.post("/api/files/rename", json={"path": str(renamed), "name": "../escape.txt"})
+        check("非法重命名被拒绝", r.status_code == 400, r.text[:160])
+        r = client.post("/api/files/duplicate", json={"path": str(renamed)})
+        dup = data_dir / "workspace" / "uploads" / "panel_renamed-副本.txt"
+        check("快捷复制副本成功", r.status_code == 200 and dup.is_file(), r.text[:160])
+        r = client.post("/api/files/trash", json={"path": str(dup)})
+        tid = r.json().get("id") if r.status_code == 200 else ""
+        check("快捷删除移入回收站", r.status_code == 200 and not dup.exists() and tid, r.text[:160])
+        check("回收站列出条目", any(t["id"] == tid for t in client.get("/api/files/trash").json()["items"]))
+        r = client.post(f"/api/files/trash/{tid}/restore")
+        check("回收站一键恢复", r.status_code == 200 and dup.is_file(), r.text[:160])
+        r = client.post("/api/files/trash", json={"path": str(dup)})
+        tid2 = r.json().get("id") if r.status_code == 200 else ""
+        r = client.delete(f"/api/files/trash/{tid2}")
+        check("回收站彻底删除", r.status_code == 200 and not dup.exists() and not any(t["id"] == tid2 for t in client.get("/api/files/trash").json()["items"]), r.text[:160])
+        r = client.post("/api/files/trash", json={"path": str(tmp / "outside.txt")})
+        check("工作区外文件禁止删除", r.status_code == 403, r.text[:160])
+
         if art:
             saved = data_dir / "workspace" / "reports" / "验收表.xlsx"
             check("产物文件落盘", saved.is_file())
@@ -215,6 +289,132 @@ def main() -> int:
         client.patch("/api/tools/calculator", json={"enabled": True})
         r = client.post("/api/tools/calculator/run", json={"args": {"expression": "1+1"}})
         check("开启后试跑计算器", r.status_code == 200 and r.json().get("ok") is True, r.text[:200])
+        r = client.post("/api/tools/python_exec/run", json={"args": {"code": (
+            "from pathlib import Path\n"
+            "p = Path('uploads/_smoke_py_check.txt')\n"
+            "p.parent.mkdir(exist_ok=True)\n"
+            "p.write_text('ok', encoding='utf-8')\n"
+            "print('py_ok', p.exists())\n"
+            "p.unlink()\n"
+        )}})
+        try:
+            py_env = json.loads(r.json().get("output") or "{}")
+        except Exception:
+            py_env = {}
+        check(
+            "Python 代码执行含写文件直接运行（不弹审批）",
+            r.status_code == 200 and py_env.get("ok") is True and "py_ok True" in str(py_env.get("data", {}).get("stdout", "")),
+            f"{r.status_code} {r.text[:220]}",
+        )
+        # ---------------- 连续 Python 循环保护返回合法节点状态（独立会话，不污染后续工作流用例） ----------------
+        guard_sid = client.post("/api/sessions", json={"title": "循环保护验收"}).json()["id"]
+        code, guard_events = stream_chat(client, guard_sid, "连续代码保护验收")
+        guard_err = next((p.get("message", "") for e, p in guard_events if e == "error"), "")
+        guard_out = [str(p.get("output", "")) for e, p in guard_events if e == "tool_result"]
+        check(
+            "连续代码保护不报 INVALID_GRAPH_NODE_RETURN_VALUE",
+            code == 200 and not guard_err and "loop_guard" in " ".join(guard_out),
+            f"{guard_err or ''} {guard_out[-2:]}",
+        )
+
+        # ---------------- 编辑已有 Word ----------------
+        from docx import Document as DocxDocument
+
+        src = data_dir / "workspace" / "resume" / "测试简历.docx"
+        src.parent.mkdir(parents=True, exist_ok=True)
+        d0 = DocxDocument()
+        d0.add_paragraph("姓名：张三")
+        d0.add_paragraph("项目经历：A 项目")
+        d0.save(str(src))
+        r = client.post("/api/tools/docx_edit/run", json={"args": {
+            "path": "resume/测试简历.docx",
+            "operations": [
+                {"action": "replace", "find": "姓名：张三", "text": "姓名：李四"},
+                {"action": "insert_after", "find": "项目经历：A 项目", "text": "项目经历：B 项目"},
+            ],
+        }})
+        try:
+            de = json.loads(r.json().get("output") or "{}")
+        except Exception:
+            de = {}
+        edited = data_dir / "workspace" / "resume" / "测试简历-已修改.docx"
+        texts = [p.text for p in DocxDocument(str(edited)).paragraphs] if edited.exists() else []
+        check(
+            "docx_edit 一次改完 Word 且保留原文件",
+            r.status_code == 200 and de.get("ok") is True
+            and "姓名：李四" in texts and "项目经历：B 项目" in texts
+            and "姓名：张三" in [p.text for p in DocxDocument(str(src)).paragraphs]
+            and bool(de.get("data", {}).get("preview", {}).get("id")),
+            f"{r.status_code} {r.text[:260]} {texts}",
+        )
+
+        # ---------------- 真实文件预览：按磁盘 docx 还原字号 / 加粗 / 颜色 / 表格 ----------------
+        from docx.shared import Pt, RGBColor
+
+        styled = data_dir / "workspace" / "resume" / "样式简历.docx"
+        sd = DocxDocument()
+        hp = sd.add_paragraph("姓名：王五")
+        hr = hp.runs[0]
+        hr.bold = True
+        hr.font.size = Pt(16)
+        hr.font.color.rgb = RGBColor(0x1A, 0x4D, 0x8F)
+        hr.font.name = "宋体"
+        sd.add_paragraph("项目经历：样式保留测试")
+        st = sd.add_table(rows=1, cols=2)
+        st.cell(0, 0).text = "技能"
+        st.cell(0, 1).text = "Python"
+        sd.save(str(styled))
+        rs = client.post("/api/tools/docx_edit/run", json={"args": {
+            "path": "resume/样式简历.docx",
+            "operations": [{"action": "replace", "find": "姓名：王五", "text": "姓名：赵六"}],
+        }})
+        try:
+            ds = json.loads(rs.json().get("output") or "{}")
+        except Exception:
+            ds = {}
+        pid = (ds.get("data") or {}).get("preview", {}).get("id")
+        styled_out = data_dir / "workspace" / "resume" / "样式简历-已修改.docx"
+        pv = client.get(f"/api/artifacts/{pid}/preview").json() if pid else {}
+        phtml = pv.get("html") or ""
+        check(
+            "产物真实预览保留原字号/加粗/颜色/表格",
+            pv.get("real_preview") is True
+            and "font-size:16pt" in phtml and "font-weight:700" in phtml
+            and "color:#1A4D8F" in phtml and "<table" in phtml and "姓名：赵六" in phtml,
+            str({k: pv.get(k) for k in ("real_preview", "mode", "exists")})[:200],
+        )
+        fp = client.get("/api/files/preview", params={"path": str(styled_out)}).json()
+        check(
+            "侧栏任意文件也可真实预览",
+            fp.get("real_preview") is True and "font-size:16pt" in (fp.get("html") or "") and "<table" in (fp.get("html") or ""),
+            str({k: fp.get(k) for k in ("real_preview", "mode", "exists")})[:200],
+        )
+        check("工作区外文件禁止预览", client.get("/api/files/preview", params={"path": str(tmp / "outside.txt")}).status_code == 403)
+
+        # 查重 + 自动另存新版本（不覆盖上一版）
+        r2 = client.post("/api/tools/docx_edit/run", json={"args": {
+            "path": "resume/测试简历.docx",
+            "operations": [
+                {"action": "insert_after", "find": "项目经历：A 项目",
+                 "text": "姓名：张三\n技术要点：新增一条\n技术要点：新增一条"},
+            ],
+        }})
+        try:
+            de2 = json.loads(r2.json().get("output") or "{}")
+        except Exception:
+            de2 = {}
+        v2 = data_dir / "workspace" / "resume" / "测试简历-已修改-v2.docx"
+        v2_texts = [p.text for p in DocxDocument(str(v2)).paragraphs] if v2.exists() else []
+        skipped = de2.get("data", {}).get("skipped_duplicates", [])
+        check(
+            "docx_edit 自动跳过重复段落并另存 v2 不覆盖 v1",
+            r2.status_code == 200 and de2.get("ok") is True
+            and de2.get("data", {}).get("path") == "resume/测试简历-已修改-v2.docx"
+            and "姓名：张三" in skipped and "技术要点：新增一条" in skipped
+            and v2_texts.count("姓名：张三") == 1 and v2_texts.count("技术要点：新增一条") == 1
+            and "技术要点：新增一条" not in texts,
+            f"{r2.status_code} {str(de2)[:300]} {v2_texts}",
+        )
 
         # ---------------- 模型配置 ----------------
         cfg1 = client.post("/api/model-configs", json={
@@ -395,6 +595,11 @@ def main() -> int:
         r = client.post("/api/kb/documents/upload", files={"file": ("年假制度.txt", "年假政策：工作满一年可享受 5 天年假。".encode("utf-8"), "text/plain")})
         check("上传知识库文档", r.status_code == 201 and r.json()["chunk_count"] >= 1, r.text[:200])
         doc_id = r.json()["id"]
+        # 检索门控：无关任务不预检索；明确查文档才注入来源
+        _, ev_resume = stream_chat(client, sid, "帮我把我搭建的流程写成一个项目经历并作成简历")
+        check("无关任务不触发知识库来源", not any(e == "sources" for e, _ in ev_resume), str(ev_resume)[:240])
+        _, ev_kb = stream_chat(client, sid, "知识库里年假政策是什么")
+        check("明确查知识库时注入来源", any(e == "sources" for e, _ in ev_kb), str(ev_kb)[:240])
         r = client.post("/api/kb/search", json={"query": "年假", "top_k": 3})
         body = r.json() if r.status_code == 200 else {}
         check(
@@ -590,6 +795,79 @@ def main() -> int:
         check("MCP 删除", r.status_code == 200 and client.get("/api/mcp/servers").json() == [], f"{r.status_code}")
         tools_list = client.get("/api/tools").json()
         check("MCP 删除后工具下线", all(t["name"] not in mcp_names for t in tools_list))
+
+        # ---------------- 新手引导 / 场景一键配置 / 侧边助手 ----------------
+        r = client.get("/api/setup/status")
+        check("引导状态接口", r.status_code == 200 and r.json()["onboarding_done"], r.text[:200])
+        check("场景列表 4 项", len(client.get("/api/setup/scenarios").json()) == 4)
+        check("MCP 模板列表", len(client.get("/api/setup/mcp-templates").json()) >= 5)
+        check("模型预设含对话/向量/视觉", all(k in client.get("/api/setup/model-presets").json() for k in ("chat", "embedding", "vision")))
+
+        r = client.post("/api/setup/shell", json={"enabled": True, "allowlist": ["git", "python", "npm", "node"]})
+        check("命令执行双开关合并", r.status_code == 200 and r.json()["shell"]["enabled"] and r.json()["tool_enabled"])
+        tools_now = client.get("/api/tools").json()
+        check("shell_exec 工具已同步开启", any(t["name"] == "shell_exec" and t["enabled"] for t in tools_now))
+        r = client.post("/api/setup/scenarios/dev", json={})
+        check("场景 dev 一键配置", r.status_code == 200 and r.json()["ok"] and any("命令执行" in a for a in r.json()["actions"]), r.text[:300])
+
+        r = client.get("/api/assistant/session")
+        check("助手会话建立并返回状态", r.status_code == 200 and r.json()["status"]["onboarding_done"], r.text[:200])
+        asid = r.json()["id"]
+        check("助手会话不污染普通会话列表", all(s["id"] != asid for s in client.get("/api/sessions").json()))
+
+        with client.stream("POST", "/api/assistant/chat", json={"content": "助手配置验收"}, timeout=90) as res:
+            a_events = [(ev, payload) for ev, payload in parse_sse(res.iter_lines())]
+        check("助手流式事件完成", any(ev == "done" for ev, _ in a_events), str([e for e, _ in a_events])[:200])
+        check("助手只调用 setup_* 工具", all(
+            (d.get("name") or "").startswith("setup_")
+            for ev, d in a_events if ev == "tool_call"
+        ), str([d for ev, d in a_events if ev == "tool_call"])[:200])
+        check("助手调用 setup_status", any(ev == "tool_call" and d.get("name") == "setup_status" for ev, d in a_events))
+        check("助手状态接口", client.get("/api/assistant/status").status_code == 200)
+
+        def assistant_stream(content):
+            collected = []
+
+            def on_approval(ev, payload):
+                ap_id = payload.get("id")
+                if ap_id:
+                    with httpx.Client(base_url=base, timeout=30) as c3:
+                        c3.post(f"/api/approvals/{ap_id}", json={"decision": "approve"})
+
+            with client.stream("POST", "/api/assistant/chat", json={"content": content}, timeout=120) as res:
+                for ev, payload in parse_sse(res.iter_lines()):
+                    if ev == "approval":
+                        on_approval(ev, payload)
+                    collected.append((ev, payload))
+            return collected
+
+        # 应用助手：带路定位界面
+        nav_events = assistant_stream("助手带路验收")
+        nav_out = [str(p.get("output", "")) for ev, p in nav_events if ev == "tool_result"]
+        check("助手定位切换模型界面返回 ui", any('"route": "/settings"' in o and '"anchor": "models"' in o for o in nav_out), str(nav_out)[:300])
+
+        # 应用助手：切换默认模型
+        mc = client.post("/api/model-configs", json={
+            "name": "C", "base_url": f"http://127.0.0.1:{mock_port}/v1", "api_key": "sk-c-123456",
+            "model": "mock-model-2", "is_default": False,
+        })
+        check("创建待切换模型 C", mc.status_code == 201, mc.text[:160])
+        sw_events = assistant_stream("助手切换模型验收")
+        sw_out = [str(p.get("output", "")) for ev, p in sw_events if ev == "tool_result"]
+        check("助手切换默认模型成功", any('"refresh": "models"' in o for o in sw_out), str(sw_out)[:300])
+        check("默认模型已变为 C", any(c["name"] == "C" and c["is_default"] for c in client.get("/api/model-configs").json()))
+
+        # 应用助手：盘点 + 搭建技能 + 搭建工作流 + 知识库状态
+        build_events = assistant_stream("助手搭建验收")
+        build_out = [str(p.get("output", "")) for ev, p in build_events if ev == "tool_result"]
+        check("助手盘点模型列表", any("mock-model-2" in o for o in build_out), str(build_out)[:200])
+        check("助手搭建技能成功", any("助手建的技能" in o for o in build_out), str(build_out)[:300])
+        check("助手搭建工作流成功", any("助手建的工作流" in o for o in build_out), str(build_out)[:300])
+        check("助手新建技能出现在技能库", any(s["name"] == "助手建的技能" for s in client.get("/api/skills").json()))
+        check("助手新建工作流出现在列表", any(w["name"] == "助手建的工作流" for w in client.get("/api/workflows").json()))
+
+        r = client.post("/api/setup/scenarios/mcp", json={"options": {"template": "filesystem", "dir": str(tmp)}})
+        check("场景 mcp 模板参数校验", r.status_code == 200 and isinstance(r.json()["actions"], list), r.text[:200])
 
         # ---------------- 删除会话清理 ----------------
         r = client.post("/api/sessions", json={"title": "待删除"})

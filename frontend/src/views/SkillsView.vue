@@ -12,7 +12,7 @@
 
     <div v-if="notice.text" class="notice" :class="notice.type">{{ notice.text }}</div>
 
-    <div class="card">
+    <div class="card" data-anchor="skills">
       <div class="browser-head">
         <h3>全部技能（{{ skills.length }}）</h3>
         <div class="browser-tools">
@@ -70,10 +70,7 @@
           <div class="skill-form-grid">
             <label class="modal-field">名称<input v-model="editor.name" maxlength="40" placeholder="例如：按区域汇总分析" /></label>
             <label class="modal-field">类型
-              <select v-model="editor.kind">
-                <option value="prompt">提示词技能（步骤做法模板）</option>
-                <option value="code">可执行技能（Python → 工具）</option>
-              </select>
+              <AppSelect v-model="editor.kind" :options="SKILL_KIND_OPTIONS" />
             </label>
           </div>
           <label class="modal-field">说明<input v-model="editor.description" maxlength="400" placeholder="一句话说明它能做什么" /></label>
@@ -109,10 +106,17 @@
 </template>
 
 <script setup>
-import { ref, reactive, onMounted } from 'vue'
+import { ref, reactive, onMounted, watch } from 'vue'
 import { api } from '../api/client'
 import AppIcon from '../components/AppIcon.vue'
+import AppSelect from '../components/AppSelect.vue'
 import { confirmDialog } from '../utils/confirm'
+import { uiRefresh } from '../utils/setupBus'
+
+const SKILL_KIND_OPTIONS = [
+  { value: 'prompt', label: '提示词技能（步骤做法模板）' },
+  { value: 'code', label: '可执行技能（Python → 工具）' }
+]
 
 const skills = ref([])
 const loading = ref(true)
@@ -291,4 +295,5 @@ async function runSkill(s) {
 }
 
 onMounted(load)
+watch(uiRefresh, () => load())
 </script>

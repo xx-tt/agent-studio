@@ -381,3 +381,108 @@ def format_context(hits: list[dict[str, Any]]) -> tuple[str, list[dict[str, Any]
             }
         )
     return "\n\n".join(lines), sources
+
+
+# ---------------------------------------------------------------------------
+# 对话自动预检索门控：避免「写简历 / 闲聊 / 改代码」等无关任务误触发知识库检索
+# ---------------------------------------------------------------------------
+
+# 明确想查资料/知识库的信号词（命中即放宽阈值，但仍要求与库内容有交集）
+EXPLICIT_KB_TERMS = (
+    "知识库", "文档", "资料", "手册", "指南", "说明书", "检索", "查一下", "查查", "查找",
+    "参考来源", "引用", "片段", "上传的", "文件里", "文档里", "按文档", "根据文档", "笔记",
+    "教程", "规范", "faq", "知识", "条款", "简历模板",
+)
+
+# 口语/指令类高频词：不认为它们代表「与知识库内容相关」
+_GENERIC_QUERY_TOKENS = {
+    "帮我", "把我", "我把", "给我", "请你", "请帮", "我要", "我想", "什么", "怎么", "如何",
+    "可以", "一下", "这个", "那个", "是否", "需要", "一个", "一些", "写成", "做成", "写个",
+    "做个", "现在", "直接", "然后", "并且", "还有", "如果", "因为", "所以", "但是", "就是",
+    "不是", "比较", "相关", "关于", "内容", "东西", "事情", "问题", "回答", "结果", "输出",
+    "生成", "吗", "呢", "吧", "啊", "的", "了", "和", "与", "或", "在", "是", "有", "把",
+    "让", "写", "做", "看", "查", "找", "用", "给", "帮", "我", "你", "他", "她", "它",
+}
+
+
+def _chat_query_tokens(query: str) -> list[str]:
+    """提取对话意图里的实质词（英文/数字整词 + 中文二元组，去掉口语噪音）。"""
+    out: list[str] = []
+    for t in tokenize(query):
+        if len(t) < 2 and not t.isascii():
+            continue
+        if t in _GENERIC_QUERY_TOKENS:
+            continue
+        if t not in out:
+            out.append(t)
+    return out
+
+
+async def prefetch_for_chat(query: str, top_k: int = 4) -> list[dict[str, Any]]:
+    """为对话挑选真正相关的知识库片段；不相关时返回空列表，不注入上下文也不展示来源。
+
+    门控策略（关键词 + 相关性阈值）：
+    1. 命中 EXPLICIT_KB_TERMS（用户明确要查知识库/文档）：只要片段与问题有词面交集就保留，
+       也允许向量路召回的语义相近片段（最多 2 条）。
+    2. 未命中明确信号：要求高特异性——至少 2 个稀有实质词命中，且 IDF 加权覆盖率 >= 0.45，
+       避免「写简历」这类 incidental 词面撞车触发检索。
+    """
+    q_tokens = _chat_query_tokens(query)
+    if not q_tokens:
+        return []
+    explicit = any(term in (query or "").lower() for term in EXPLICIT_KB_TERMS)
+
+    docs, chunks = await _load_all()
+    if not chunks:
+        return []
+
+    qset = set(q_tokens)
+    df: Counter[str] = Counter()
+    token_sets: dict[int, set[str]] = {}
+    for c in chunks:
+        ts = set(_cached_tokens(c.id, c.text))
+        token_sets[c.id] = ts
+        for t in ts:
+            df[t] += 1
+    n = len(chunks)
+    rare_max = max(2, int(n * 0.3))
+    idf = {t: math.log(1 + (n - df[t] + 0.5) / (df[t] + 0.5)) for t in qset}
+    total_idf = sum(idf.values()) or 1.0
+
+    res = await search_hybrid(query, top_k=max(top_k * 2, 8))
+    hits = res.get("hits", [])
+    if not hits:
+        return []
+
+    kept: list[dict[str, Any]] = []
+    semantic_extra = 0
+    for h in hits:
+        cid = next((c.id for c in chunks if c.doc_id == h["doc_id"] and c.idx == h["chunk"]), None)
+        ts = token_sets.get(cid, set()) if cid is not None else set(tokenize(h["text"]))
+        matched = [t for t in qset if t in ts]
+        distinctive = [t for t in matched if df.get(t, n) <= rare_max]
+        domain = [t for t in matched if (t.isascii() and len(t) >= 3) or (len(t) >= 2 and df.get(t, 0) >= 2)]
+        matched_idf = sum(idf[t] for t in matched)
+        coverage = matched_idf / total_idf
+        distinctive_idf = sum(idf[t] for t in distinctive)
+        bm25_rank = h.get("bm25_rank") or 0
+
+        if explicit:
+            ok = bool(matched) or (bm25_rank == 0 and semantic_extra < 2)
+            if bm25_rank == 0 and not matched:
+                semantic_extra += 1
+        else:
+            ok = (
+                bm25_rank > 0
+                and coverage >= 0.18
+                and (
+                    (len(distinctive) >= 2 and distinctive_idf >= 1.0)
+                    or (len(domain) >= 1 and len(matched) >= 2 and matched_idf >= 1.5)
+                    or (len(matched) >= 3 and coverage >= 0.35)
+                )
+            )
+        if ok:
+            kept.append(h)
+        if len(kept) >= top_k:
+            break
+    return kept

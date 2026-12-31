@@ -81,6 +81,11 @@ class Settings(BaseSettings):
         return self.data_dir / "backups"
 
     @property
+    def trash_dir(self) -> Path:
+        """文件侧栏删除的文件暂存区，误删可一键恢复。"""
+        return self.data_dir / "trash"
+
+    @property
     def browser_profile_dir(self) -> Path:
         return self.data_dir / "browser_profile"
 

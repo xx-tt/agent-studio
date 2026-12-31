@@ -1,54 +1,11 @@
 <template>
-  <div class="chat-page">
-    <aside class="session-panel" :style="{ width: sessionWidth + 'px' }">
-      <div class="session-panel-head">
-        <span class="session-panel-title">对话</span>
-        <button class="btn sm" :disabled="creating || streaming" @click="newSession">＋ 新对话</button>
-      </div>
-      <div v-if="sessions.length > 6" class="session-search">
-        <input v-model="sessionQuery" placeholder="按标题搜索对话" aria-label="按标题搜索对话" />
-      </div>
-      <div v-if="sessions.length === 0" class="empty-tip">还没有对话，点上方“新对话”开始。</div>
-      <div v-else-if="filteredSessions.length === 0" class="empty-tip">没有匹配「{{ sessionQuery }}」的对话。</div>
-      <div class="session-list">
-        <div
-          v-for="s in filteredSessions"
-          :key="s.id"
-          class="session-item"
-          :class="{ active: s.id === currentId }"
-          @click="selectSession(s.id)"
-        >
-          <div class="session-main">
-            <input
-              v-if="renamingId === s.id"
-              v-model="renameText"
-              class="session-rename-input"
-              maxlength="80"
-              @click.stop
-              @keydown.enter.prevent="commitRename(s)"
-              @keydown.esc.prevent="cancelRename"
-              @blur="commitRename(s)"
-            />
-            <span v-else class="session-title" title="双击重命名" @dblclick.stop="startRename(s)">{{ s.title }}</span>
-            <span class="session-time">{{ formatTime(s.updated_at || s.created_at) }}</span>
-          </div>
-          <button class="icon-btn" title="重命名对话" aria-label="重命名对话" @click.stop="startRename(s)"><AppIcon name="edit" :stroke-width="1.9" /></button>
-          <button class="icon-btn" title="删除对话" aria-label="删除对话" @click.stop="removeSession(s)"><AppIcon name="close" :stroke-width="2" /></button>
-        </div>
-      </div>
-    </aside>
-    <ResizeHandle
-      side="left"
-      :width="sessionWidth"
-      :min="180"
-      :max="420"
-      :default-width="248"
-      label="对话列表宽度"
-      @update:width="setSessionWidth"
-      @dragend="saveSessionWidth"
-      @reset="resetSessionWidth"
-    />
-
+  <div
+    class="chat-page"
+    @dragenter="onDragEnter"
+    @dragover="onDragOver"
+    @dragleave="onDragLeave"
+    @drop="onDrop"
+  >
     <section class="chat-panel">
       <header class="chat-top">
         <div class="chat-top-title">{{ currentTitle }}</div>
@@ -59,6 +16,9 @@
               <span :key="topStatus">{{ topStatus }}</span>
             </transition>
           </div>
+          <button class="btn sm" :class="{ active: filesOpen }" title="显示/收起上传文件与产物列表" @click="toggleFilesPanel">
+            <AppIcon name="folder" :stroke-width="1.9" /> 文件
+          </button>
           <button v-if="currentId" class="btn sm" :class="{ active: taskOpen }" title="查看任务目标、计划、产物与改动" @click="toggleTaskPanel">
             <AppIcon name="plan" :stroke-width="1.9" /> 任务
           </button>
@@ -98,6 +58,15 @@
                   :data-ukey="m._k"
                 >{{ m.content }}</div>
               </div>
+              <div v-if="m.attachments && m.attachments.length" class="user-attach-line">
+                <AppIcon name="file" :stroke-width="1.8" />
+                <span
+                  v-for="a in m.attachments"
+                  :key="a.path"
+                  class="user-attach-chip"
+                  :title="a.path"
+                >{{ a.name || a.path }}</span>
+              </div>
               <div v-if="userOverflow[m._k]" class="user-fold-ctrl">
                 <span v-if="!expandedUsers.has(m._k)" class="user-fold-note">已折叠 · 共 {{ m.content.length }} 字</span>
                 <button
@@ -124,179 +93,8 @@
           <div class="avatar assistant" aria-hidden="true"><BrandMark /></div>
           <div class="msg-col">
             <div class="bubble" :class="{ streaming: m.streaming && m.content }">
-                <template v-for="tc in m.toolCalls || []" :key="tc.id">
-                  <!-- 执行中：图标 + 专属微动效 + 卡片扫光；需要确认时下方出现审批卡片 -->
-                  <div v-if="tc.pending" class="tool-card pending" :data-tool="tc.name">
-                    <div class="tool-row">
-                      <span class="tool-icon">
-                        <AppIcon :name="toolIcon(tc.name)" :stroke-width="1.8" />
-                      </span>
-                      <span class="tool-tag">{{ toolLabel(tc.name) }}</span>
-                      <code class="tool-args">{{ shortArgs(tc.args) }}</code>
-                      <span class="tool-state pending">
-                        {{ pendingText(tc) }}<span class="mini-dots"><i></i><i></i><i></i></span>
-                      </span>
-                    </div>
-                    <span class="tool-sweep" aria-hidden="true"></span>
-
-                    <div v-if="tc.approval && tc.approval.decision == null" class="approval-card">
-                      <div class="approval-head">
-                        <span class="approval-ico"><AppIcon :name="approvalIcon(tc.approval.kind)" :stroke-width="1.9" /></span>
-                        <div class="approval-titles">
-                          <div class="approval-title">{{ tc.approval.title }}</div>
-                          <div class="approval-sub">{{ tc.approval.summary }}</div>
-                        </div>
-                      </div>
-
-                      <!-- 批准四要素：权限 / 工作方式 / 下一步 / 怎么做 -->
-                      <div class="approval-four">
-                        <div class="ap-row">
-                          <span class="ap-key">权限</span>
-                          <span class="ap-val">
-                            <span class="ap-perm">{{ tc.approval.payload.permission || '确认' }}</span>
-                            <span v-if="tc.approval.payload.risk === 'low'" class="ap-risk low">低风险 · 本会话可记住</span>
-                            <span v-else class="ap-risk high">高风险 · 每次都要确认</span>
-                          </span>
-                        </div>
-                        <div class="ap-row">
-                          <span class="ap-key">工作方式</span>
-                          <span class="ap-val"><code class="ap-method">{{ tc.approval.payload.method || tc.approval.kind }}</code></span>
-                        </div>
-                        <div class="ap-row">
-                          <span class="ap-key">下一步</span>
-                          <span class="ap-val">{{ tc.approval.payload.next || tc.approval.summary }}</span>
-                        </div>
-                      </div>
-                      <div class="ap-how">
-                      <label class="approval-label ap-how-label">怎么做（确认前可编辑）</label>
-
-                      <template v-if="tc.approval.kind === 'file_write'">
-                        <div class="approval-file">
-                          <AppIcon name="file" :stroke-width="1.8" />
-                          <code>{{ tc.approval.payload.path }}</code>
-                          <span v-if="tc.approval.payload.size_before != null" class="approval-dim">
-                            {{ formatSize(tc.approval.payload.size_before) }} → {{ formatSize(tc.approval.payload.size_after) }}
-                          </span>
-                        </div>
-                        <div v-if="tc.approval.payload.diff" class="diff-view">
-                          <div v-for="(line, i) in diffLines(tc.approval.payload.diff)" :key="i" class="diff-line" :class="line.cls">{{ line.text || ' ' }}</div>
-                        </div>
-                        <div v-else-if="tc.approval.payload.detail" class="approval-note">{{ tc.approval.payload.detail }}</div>
-                      </template>
-
-                      <template v-else-if="tc.approval.kind === 'file_delete' || tc.approval.kind === 'file_move'">
-                        <div class="approval-file">
-                          <AppIcon :name="tc.approval.kind === 'file_delete' ? 'trash' : 'move'" :stroke-width="1.8" />
-                          <code v-if="tc.approval.kind === 'file_move'">{{ tc.approval.payload.src }} → {{ tc.approval.payload.dst }}</code>
-                          <code v-else>{{ tc.approval.payload.path }}</code>
-                          <span v-if="tc.approval.payload.size != null" class="approval-dim">{{ formatSize(tc.approval.payload.size) }}</span>
-                        </div>
-                        <div class="approval-note">{{ tc.approval.payload.detail || '' }}</div>
-                      </template>
-
-                      <template v-else-if="tc.approval.kind === 'shell'">
-                        <label class="approval-label">命令（确认前可编辑）</label>
-                        <textarea v-model="tc.approval.editCommand" class="approval-input mono" rows="2" spellcheck="false"></textarea>
-                        <div class="approval-row">
-                          <div>
-                            <label class="approval-label">工作目录</label>
-                            <input v-model="tc.approval.editCwd" class="approval-input mono" spellcheck="false" />
-                          </div>
-                        </div>
-                        <div class="approval-note">{{ tc.approval.payload.note }}</div>
-                      </template>
-
-                      <template v-else-if="tc.approval.kind === 'plan'">
-                        <label class="approval-label">目标</label>
-                        <input v-model="tc.approval.editGoal" class="approval-input" />
-                        <label class="approval-label">步骤（可修改、删除或添加，确认后按此执行）</label>
-                        <div class="plan-edit-list">
-                          <div v-for="(s, i) in tc.approval.editSteps" :key="i" class="plan-edit-row">
-                            <span class="plan-edit-no">{{ i + 1 }}</span>
-                            <input v-model="s.text" class="approval-input" placeholder="这一步做什么" />
-                            <input v-model="s.tool" class="approval-input plan-edit-tool" placeholder="工具（可选）" title="这一步计划使用的工具名，如 fs_read / create_artifact；留空则按需要选择" />
-                            <button class="icon-btn always" title="删除该步" @click="tc.approval.editSteps.splice(i, 1)">×</button>
-                          </div>
-                          <button class="link-btn" @click="tc.approval.editSteps.push({ text: '', tool: '' })">＋ 添加一步</button>
-                        </div>
-                        <div v-if="tc.approval.payload.est_total" class="approval-est">
-                          预计总耗时 <b>{{ tc.approval.payload.est_total.text }}</b><em class="est-tag">估算</em>
-                          <span class="approval-est-more">按步骤内容估算；修改步骤后以确认后的重新估算为准，实际耗时会回填用于校准</span>
-                        </div>
-                        <div class="approval-note">{{ tc.approval.payload.note }}</div>
-                      </template>
-
-                      <template v-else-if="tc.approval.kind === 'network'">
-                        <div class="approval-file">
-                          <AppIcon name="http" :stroke-width="1.8" />
-                          <code>{{ tc.approval.payload.url || tc.approval.payload.host }}</code>
-                        </div>
-                        <div class="approval-note">{{ tc.approval.payload.note || '' }}</div>
-                      </template>
-
-                      <div v-else class="approval-note">{{ tc.approval.payload.detail || tc.approval.payload.note || tc.approval.payload.url || '' }}</div>
-                      </div>
-
-                      <div v-if="tc.approval.error" class="approval-error">{{ tc.approval.error }}</div>
-                      <div class="approval-actions">
-                        <button class="btn sm" :disabled="tc.approval.busy" @click="decideApproval(tc, 'reject')">拒绝</button>
-                        <button class="btn sm primary" :disabled="tc.approval.busy" @click="decideApproval(tc, 'approve')">
-                          {{ tc.approval.busy ? '提交中…' : (tc.approval.kind === 'shell' ? '批准并执行' : tc.approval.kind === 'plan' ? '确认计划并执行' : '批准') }}
-                        </button>
-                        <button
-                          v-if="tc.approval.payload.remember_key"
-                          class="btn sm"
-                          :disabled="tc.approval.busy"
-                          title="本会话内不再询问同类低风险操作"
-                          @click="decideApproval(tc, 'approve_remember')"
-                        >批准并记住此类操作</button>
-                      </div>
-                      <div v-if="tc.approval.payload.remember_key" class="approval-note approval-remember-note">
-                        「记住」只在当前会话内对同类低风险操作生效（如新建/追加文件）；覆盖、删除、移动、命令执行、访问新域名仍会每次询问。
-                      </div>
-                    </div>
-                    <div v-else-if="tc.approval && tc.approval.decision === 'rejected'" class="approval-resolved rejected">已拒绝该操作</div>
-                    <div v-else-if="tc.approval && tc.approval.decision === 'approved'" class="approval-resolved approved">
-                      {{ tc.approval.remembered ? '已同意并记住此类操作（本会话内不再询问）' : '已同意，正在执行…' }}
-                    </div>
-                  </div>
-
-                  <!-- 完成 / 失败：一行摘要，点开看结构化结果 -->
-                  <details v-else class="tool-card done" :class="{ error: isFailed(tc) }">
-                    <summary class="tool-row">
-                      <span class="tool-icon">
-                        <AppIcon :name="toolIcon(tc.name)" :stroke-width="1.8" />
-                      </span>
-                      <span class="tool-tag">{{ toolLabel(tc.name) }}</span>
-                      <code class="tool-args">{{ toolBrief(tc) }}</code>
-                      <button v-if="quickPreview(tc)" class="tool-quick" title="预览产物" @click.stop.prevent="openPreview(quickPreview(tc))">
-                        <AppIcon name="eye" :stroke-width="2" /> 预览
-                      </button>
-                      <span class="tool-state">
-                        <AppIcon
-                          class="state-ico"
-                          :class="stateClass(tc)"
-                          :name="stateClass(tc) === 'ico-check' ? 'check' : 'alert'"
-                          :stroke-width="2"
-                        />
-                        {{ stateText(tc) }}<template v-if="tc.duration_ms != null"> · {{ formatDuration(tc.duration_ms) }}</template>
-                      </span>
-                      <AppIcon class="tool-chevron" name="chevron" :stroke-width="2" />
-                    </summary>
-                    <div class="tool-detail">
-                      <ToolResult
-                        :tc="tc"
-                        :rolled-ids="rolledIds"
-                        @preview="openPreview"
-                        @undo="undoChange"
-                        @resume-plan="resumePlan"
-                      />
-                    </div>
-                  </details>
-                </template>
-
                 <!-- 模型思考中：轨道弧 + 菱形核心 + 轮播文案 + 计时 -->
-                <div v-if="m.thinking" class="think-bar" aria-live="polite">
+                <div v-if="m.thinking" class="think-bar" :class="'phase-' + (m.step?.phase || m.phase)" aria-live="polite">
                   <span class="think-orb" aria-hidden="true">
                     <svg viewBox="0 0 24 24" fill="none">
                       <circle class="orb-track" cx="12" cy="12" r="9" />
@@ -307,6 +105,7 @@
                   <transition name="swap" mode="out-in">
                     <span :key="thinkLabel(m)" class="think-text">{{ thinkLabel(m) }}</span>
                   </transition>
+                  <span v-if="m.stepCount > 1" class="think-steps">{{ m.stepCount }} 步</span>
                   <span v-if="thinkSecs(m)" class="think-time">{{ thinkSecs(m) }}</span>
                 </div>
 
@@ -324,22 +123,135 @@
                 <div v-if="m.content" class="md" :class="{ 'is-streaming': m.streaming }" v-html="renderMd(m.content)" @click="onMdClick"></div>
 
                 <div v-if="m.sources && m.sources.length && !m.streaming" class="sources-block">
-                  <div class="sources-title">
-                    <AppIcon name="knowledge" :stroke-width="1.8" /> 参考来源（知识库）
-                  </div>
-                  <div v-for="s in m.sources" :key="s.n" class="source-item">
-                    <div class="source-head">
-                      <span class="source-n">[{{ s.n }}]</span>
-                      <span class="source-doc">{{ s.doc }}</span>
-                      <span class="source-chunk">第 {{ s.chunk }} 段</span>
-                      <span class="source-copy">
-                        <CopyButton :text="s.text" variant="mini" title="复制该段来源" />
-                      </span>
+                  <button class="sources-toggle" @click="toggleSources(m._k)">
+                    <AppIcon name="knowledge" :stroke-width="1.8" />
+                    <span>参考来源 · {{ sourcesSummary(m.sources) }}</span>
+                    <AppIcon name="chevronDown" class="sources-caret" :class="{ open: expandedSources.has(m._k) }" :stroke-width="1.8" />
+                  </button>
+                  <div v-if="expandedSources.has(m._k)" class="sources-list">
+                    <div v-for="s in m.sources" :key="s.n" class="source-item">
+                      <div class="source-head">
+                        <span class="source-n">[{{ s.n }}]</span>
+                        <span class="source-doc">{{ s.doc }}</span>
+                        <span class="source-chunk">第 {{ s.chunk }} 段</span>
+                        <span class="source-copy">
+                          <CopyButton :text="s.text" variant="mini" title="复制该段来源" />
+                        </span>
+                        <button class="source-expand" @click="toggleSourceText(m._k + ':' + s.n)">
+                          {{ expandedSourceTexts.has(m._k + ':' + s.n) ? '收起' : '展开全文' }}
+                        </button>
+                      </div>
+                      <div class="source-text" :class="{ clamped: !expandedSourceTexts.has(m._k + ':' + s.n) }">{{ s.text }}</div>
                     </div>
-                    <div class="source-text">{{ s.text }}</div>
                   </div>
                 </div>
 
+                <template v-for="g in toolGroups(m.toolCalls || [])" :key="g.key">
+                  <!-- 连续多次过程类调用：合并为一行摘要，默认省略明细，点开才看 -->
+                  <details v-if="g.items.length > 1" class="tool-card done quiet-group" :class="{ retry: g.retryCount > 0 }">
+                    <summary class="tool-row">
+                      <span class="tool-icon">
+                        <AppIcon :name="toolIcon(g.items[0].name)" :stroke-width="1.8" />
+                      </span>
+                      <span class="tool-tag">{{ g.label }} ×{{ g.items.length }}</span>
+                      <code class="tool-args">{{ g.brief }}</code>
+                      <span class="tool-state" :class="{ pending: g.running }">
+                        <AppIcon
+                          v-if="!g.running"
+                          class="state-ico"
+                          :class="g.retryCount > 0 ? 'ico-warn' : 'ico-check'"
+                          :name="g.retryCount > 0 ? 'alert' : 'check'"
+                          :stroke-width="2"
+                        />
+                        {{ g.running ? '进行中…' : (g.retryCount > 0 ? `含 ${g.retryCount} 次重试` : '已完成') }}<template v-if="g.duration_ms != null"> · {{ formatDuration(g.duration_ms) }}</template>
+                      </span>
+                      <AppIcon class="tool-chevron" name="chevron" :stroke-width="2" />
+                    </summary>
+                    <div class="tool-detail quiet-list">
+                      <details v-for="tc in g.items" :key="tc.id" class="quiet-item" :class="{ retry: isQuietFail(tc), error: isFailed(tc) && !isQuietFail(tc) }">
+                        <summary class="tool-row">
+                          <span class="tool-icon">
+                            <AppIcon :name="toolIcon(tc.name)" :stroke-width="1.8" />
+                          </span>
+                          <span class="tool-tag">{{ toolLabel(tc.name) }}</span>
+                          <code class="tool-args">{{ toolBrief(tc) }}</code>
+                          <span class="tool-state">
+                            {{ tc.pending ? pendingText(tc) : stateText(tc) }}<template v-if="tc.duration_ms != null"> · {{ formatDuration(tc.duration_ms) }}</template>
+                          </span>
+                          <AppIcon class="tool-chevron" name="chevron" :stroke-width="2" />
+                        </summary>
+                        <div v-if="!tc.pending" class="tool-detail">
+                          <ToolResult
+                            :tc="tc"
+                            :rolled-ids="rolledIds"
+                            @preview="openPreview"
+                            @undo="undoChange"
+                            @resume-plan="resumePlan"
+                          />
+                        </div>
+                      </details>
+                    </div>
+                  </details>
+
+                  <!-- 单个调用 / 产物与写入操作：保持原有展示 -->
+                  <template v-else>
+                    <template v-for="tc in g.items" :key="tc.id">
+                    <!-- 执行中：图标 + 专属微动效 + 卡片扫光；权限请求统一贴在输入框上方 -->
+                    <div v-if="tc.pending" class="tool-card pending" :data-tool="tc.name">
+                      <div class="tool-row">
+                        <span class="tool-icon">
+                          <AppIcon :name="toolIcon(tc.name)" :stroke-width="1.8" />
+                        </span>
+                        <span class="tool-tag">{{ toolLabel(tc.name) }}</span>
+                        <code class="tool-args">{{ shortArgs(tc.args) }}</code>
+                        <span class="tool-state pending">
+                          {{ pendingText(tc) }}<span class="mini-dots"><i></i><i></i><i></i></span>
+                        </span>
+                      </div>
+                      <span class="tool-sweep" aria-hidden="true"></span>
+                    </div>
+
+                    <!-- 完成 / 失败：一行摘要，点开看结构化结果；产物卡片默认展开，排在回答文字下方 -->
+                    <details
+                      v-else
+                      class="tool-card done"
+                      :class="{ error: isFailed(tc) && !isQuietFail(tc), retry: isQuietFail(tc) }"
+                      :data-tool="tc.name"
+                      :open="!!tc.autoOpen"
+                    >
+                      <summary class="tool-row">
+                        <span class="tool-icon">
+                          <AppIcon :name="toolIcon(tc.name)" :stroke-width="1.8" />
+                        </span>
+                        <span class="tool-tag">{{ toolLabel(tc.name) }}</span>
+                        <code class="tool-args">{{ toolBrief(tc) }}</code>
+                        <button v-if="quickPreview(tc)" class="tool-quick" title="预览产物" @click.stop.prevent="openPreview(quickPreview(tc))">
+                          <AppIcon name="eye" :stroke-width="2" /> 预览
+                        </button>
+                        <span class="tool-state">
+                          <AppIcon
+                            class="state-ico"
+                            :class="stateClass(tc)"
+                            :name="stateClass(tc) === 'ico-check' ? 'check' : 'alert'"
+                            :stroke-width="2"
+                          />
+                          {{ stateText(tc) }}<template v-if="tc.duration_ms != null"> · {{ formatDuration(tc.duration_ms) }}</template>
+                        </span>
+                        <AppIcon class="tool-chevron" name="chevron" :stroke-width="2" />
+                      </summary>
+                      <div class="tool-detail">
+                        <ToolResult
+                          :tc="tc"
+                          :rolled-ids="rolledIds"
+                          @preview="openPreview"
+                          @undo="undoChange"
+                          @resume-plan="resumePlan"
+                        />
+                      </div>
+                    </details>
+                    </template>
+                  </template>
+                </template>
                 <div v-if="m.stopped && !m.streaming && !m.content && !(m.toolCalls || []).length" class="stopped-note">
                   已停止生成
                 </div>
@@ -501,15 +413,117 @@
           </div>
         </div>
 
-        <div class="composer-box">
-          <textarea
-            ref="inputEl"
-            v-model="input"
-            rows="1"
-            :placeholder="streaming ? '正在生成，可点击右侧按钮停止' : '输入消息，Enter 发送，Shift+Enter 换行'"
-            @input="autoGrow"
-            @keydown.enter.exact.prevent="send"
-          ></textarea>
+        <div v-if="questionDock" class="question-dock" :class="{ stacked: pendingApprovals.length > 0 }">
+          <div class="qd-head">
+            <span class="qd-badge">请确认 {{ questionDock.index + 1 }}/{{ questionDock.questions.length }}</span>
+            <span class="qd-title">{{ questionDock.questions[questionDock.index].title }}</span>
+          </div>
+          <div class="qd-options">
+            <button
+              v-for="(opt, i) in questionDock.questions[questionDock.index].options"
+              :key="i"
+              class="qd-opt"
+              :title="opt.label"
+              @click="chooseOption(opt)"
+            >{{ opt.short }}</button>
+            <button class="qd-opt custom" @click="startCustomChoice">都不满意 · 自定义…</button>
+          </div>
+          <div v-if="questionDock.answers.length || questionDock.defaultChoice" class="qd-foot">
+            <span v-if="questionDock.answers.length" class="qd-selected">
+              已选：{{ questionDock.answers.map((a) => a.choice).join(' · ') }}
+            </span>
+            <button v-if="questionDock.defaultChoice" class="qd-default" @click="chooseDefault">
+              按默认方案继续 →
+            </button>
+          </div>
+        </div>
+
+        <!-- 权限请求：贴在输入框上方；同意在左、拒绝在右 -->
+        <div v-if="pendingApprovals.length" class="approval-dock" :class="{ stacked: !!questionDock }" role="alertdialog" aria-live="assertive">
+          <div v-for="item in pendingApprovals" :key="item.tc.id || item.ap.id" class="approval-dock-item">
+            <div v-if="item.ap.decision == null" class="approval-card compact in-dock">
+              <div class="approval-head">
+                <span class="approval-ico"><AppIcon :name="approvalIcon(item.ap.kind)" :stroke-width="1.9" /></span>
+                <div class="approval-titles">
+                  <div class="approval-title">{{ item.ap.title }}</div>
+                  <div class="approval-sub">{{ item.ap.summary }}</div>
+                </div>
+              </div>
+              <input
+                v-if="item.ap.kind === 'shell'"
+                v-model="item.ap.editCommand"
+                class="approval-input mono compact-cmd"
+                spellcheck="false"
+                aria-label="待执行命令（可修改）"
+                title="执行前可修改命令"
+              />
+              <div v-else-if="approvalBrief(item.ap)" class="approval-brief">
+                <AppIcon name="file" :stroke-width="1.8" />
+                <span>{{ approvalBrief(item.ap) }}</span>
+              </div>
+              <details v-if="item.ap.payload.diff || item.ap.kind === 'plan'" class="approval-more">
+                <summary>查看详情</summary>
+                <div v-if="item.ap.payload.diff" class="diff-view">
+                  <div v-for="(line, i) in diffLines(item.ap.payload.diff)" :key="i" class="diff-line" :class="line.cls">{{ line.text || ' ' }}</div>
+                </div>
+                <div v-if="item.ap.kind === 'plan'" class="approval-plan-detail">
+                  <div v-for="(s, i) in item.ap.editSteps" :key="i" class="approval-plan-step">{{ i + 1 }}. {{ s.text }}</div>
+                </div>
+              </details>
+              <div v-if="item.ap.error" class="approval-error">{{ item.ap.error }}</div>
+              <div class="approval-actions">
+                <button class="btn sm primary" :disabled="item.ap.busy" @click="decideApproval(item.tc, 'approve')">
+                  {{ item.ap.busy ? '提交中…' : '同意' }}
+                </button>
+                <button class="btn sm" :disabled="item.ap.busy" @click="decideApproval(item.tc, 'reject')">拒绝</button>
+              </div>
+            </div>
+            <div v-else class="approval-resolved in-dock" :class="item.ap.decision === 'rejected' ? 'rejected' : 'approved'">
+              {{ item.ap.decision === 'rejected' ? '已拒绝该操作' : (item.ap.remembered ? '已同意并记住此类操作（本会话内不再询问）' : '已同意，正在执行…') }}
+            </div>
+          </div>
+        </div>
+
+        <div class="composer-box" :class="{ 'has-question-dock': !!questionDock || pendingApprovals.length > 0 }">
+          <div class="composer-input-wrap">
+            <div v-if="attachments.length" class="attach-list">
+              <div
+                v-for="a in attachments"
+                :key="a.uid"
+                class="attach-chip"
+                :class="a.status"
+                :title="a.status === 'error' ? a.error : (a.path || a.name)"
+              >
+                <AppIcon :name="a.image ? 'image' : 'file'" :stroke-width="1.8" />
+                <span class="attach-name">{{ a.name }}</span>
+                <span v-if="a.status === 'uploading'" class="attach-state">上传中…</span>
+                <span v-else-if="a.status === 'error'" class="attach-state bad">失败</span>
+                <span v-else-if="a.size" class="attach-size">{{ formatSize(a.size) }}</span>
+                <button class="attach-remove" title="移除文件" @click="removeAttachment(a.uid)">
+                  <AppIcon name="close" :stroke-width="2" />
+                </button>
+              </div>
+            </div>
+            <textarea
+              ref="inputEl"
+              v-model="input"
+              rows="1"
+              :placeholder="(questionDock && questionDock.customizing) ? '输入自定义回答，Enter 确认…' : (streaming ? '正在生成，可点击右侧按钮停止' : (attachments.length ? '已添加文件，补充说明或直接 Enter 发送' : '输入消息，Enter 发送，Shift+Enter 换行 · 可直接拖入文件'))"
+              @input="autoGrow"
+              @paste="onPaste"
+              @keydown.enter.exact.prevent="send"
+            ></textarea>
+          </div>
+          <input ref="fileInputEl" type="file" multiple class="hidden-file-input" @change="onPickFiles" />
+          <button
+            v-if="!streaming"
+            class="icon-btn attach-btn"
+            title="添加文件到输入框（也可把文件直接拖进界面）"
+            aria-label="添加文件"
+            @click="fileInputEl && fileInputEl.click()"
+          >
+            <AppIcon name="plus" :stroke-width="2" />
+          </button>
           <button
             v-if="streaming"
             class="send-btn stop"
@@ -677,6 +691,27 @@
       </transition>
     </section>
 
+    <ResizeHandle
+      v-if="filesOpen"
+      side="left"
+      :width="filesWidth"
+      :min="220"
+      :max="420"
+      :default-width="270"
+      label="文件区宽度"
+      @update:width="setFilesWidth"
+      @dragend="saveFilesWidth"
+      @reset="resetFilesWidth"
+    />
+    <FilesPanel
+      v-if="filesOpen"
+      ref="filesPanelEl"
+      :width="filesWidth"
+      @close="filesOpen = false"
+      @preview="openPreview"
+      @changed="onFilesChanged"
+    />
+
     <PreviewDrawer :artifact="previewArtifact" @close="previewArtifact = null" @deleted="onArtifactDeleted" />
 
     <!-- 保存为工作流 -->
@@ -813,6 +848,13 @@
     </teleport>
 
     <transition name="toast">
+      <div v-if="fileDrag" class="file-drop-overlay">
+        <div class="file-drop-box">
+          <span class="file-drop-ico"><AppIcon name="file" :stroke-width="1.7" /></span>
+          <div class="file-drop-title">松开即可上传到输入框</div>
+          <div class="file-drop-sub">支持多个文件 · 单文件 ≤ 20MB · 自动写入工作区 uploads/ 目录</div>
+        </div>
+      </div>
       <div v-if="toast" class="chat-toast">{{ toast }}</div>
     </transition>
   </div>
@@ -824,30 +866,39 @@ import { useRoute } from 'vue-router'
 import { marked } from 'marked'
 import DOMPurify from 'dompurify'
 import hljs from 'highlight.js/lib/common'
-import { api, streamChat, streamPost } from '../api/client'
+import { api, streamChat, streamPost, uploadFile } from '../api/client'
 import AppIcon from '../components/AppIcon.vue'
 import BrandMark from '../components/BrandMark.vue'
 import CopyButton from '../components/CopyButton.vue'
 import ToolResult from '../components/ToolResult.vue'
 import PreviewDrawer from '../components/PreviewDrawer.vue'
+import FilesPanel from '../components/FilesPanel.vue'
 import ResizeHandle from '../components/ResizeHandle.vue'
 import { copyText } from '../utils/clipboard'
 import { confirmDialog } from '../utils/confirm'
 import { usePanelWidth } from '../utils/layoutPrefs'
 import { toolIcon, artifactIcon } from '../utils/icons'
+import { parseQuestionOptions } from '../utils/questionOptions'
+import { emitRefresh, uiAttachFile } from '../utils/setupBus'
+import {
+  sessions, currentId, creating, sessionQuery, renamingId, renameText,
+  sessionStreaming, loadSessions, selectSession, newSession,
+  startRename, cancelRename, commitRename, removeSession,
+  onSessionSelect, onSessionCreate, onSessionRemove
+} from '../utils/sessionStore'
 
 const route = useRoute()
 
 const TOOL_LABELS = {
   fs_list: '列目录', fs_read: '读取文件', fs_write: '写文件', fs_delete: '删除文件', fs_move: '移动文件', fs_search: '搜索文件',
   shell_exec: '命令执行', browser_open: '浏览器 · 打开', browser_click: '浏览器 · 点击', browser_type: '浏览器 · 填写',
-  browser_screenshot: '浏览器 · 截图', browser_extract: '浏览器 · 提取', create_artifact: '生成交付物',
+  browser_screenshot: '浏览器 · 截图', browser_extract: '浏览器 · 提取', create_artifact: '生成交付物', docx_edit: '编辑 Word',
   plan_task: '制定计划', update_plan: '更新计划', remember: '记住偏好', recall: '回忆', task_memory: '工作记忆', kb_search: '知识库检索',
   web_search: '联网搜索', calculator: '计算器', python_exec: '代码执行', http_request: 'HTTP 请求'
 }
 const PENDING_LABELS = {
   fs_list: '读取目录', fs_read: '读取中', fs_write: '写入中', fs_delete: '删除中', fs_move: '移动中', fs_search: '搜索中',
-  shell_exec: '执行中', browser_open: '打开中', browser_click: '点击中', browser_type: '填写中', browser_screenshot: '截图中', browser_extract: '提取中', create_artifact: '生成中', plan_task: '提交计划', update_plan: '更新计划',
+  shell_exec: '执行中', browser_open: '打开中', browser_click: '点击中', browser_type: '填写中', browser_screenshot: '截图中', browser_extract: '提取中', create_artifact: '生成中', docx_edit: '编辑 Word 中', plan_task: '提交计划', update_plan: '更新计划',
   remember: '保存中', recall: '检索中', task_memory: '记录中', kb_search: '检索中',
   web_search: '搜索中', calculator: '计算中', python_exec: '运行中', http_request: '请求中'
 }
@@ -868,13 +919,33 @@ const suggestions = [
   '把工作区里的文档加入知识库，然后总结一下重点'
 ]
 
-const sessions = ref([])
-const currentId = ref('')
 const messages = ref([])
 const input = ref('')
+const attachments = ref([])
+const fileDrag = ref(false)
+const fileInputEl = ref(null)
+const questionDock = ref(null)
+// 权限请求统一提到输入框上方（按消息 / 工具调用顺序，最多同时一个待决策）
+const pendingApprovals = computed(() => {
+  const out = []
+  for (const m of messages.value) {
+    for (const tc of m.toolCalls || []) {
+      if (tc.pending && tc.approval) out.push({ tc, ap: tc.approval })
+    }
+  }
+  return out
+})
+function approvalBrief(ap) {
+  const p = (ap && ap.payload) || {}
+  if (p.src && p.dst) return `${p.src} → ${p.dst}`
+  if (p.path) return p.size_before != null ? `${p.path}（${formatSize(p.size_before)} → ${formatSize(p.size_after)}）` : p.path
+  if (p.url || p.host) return p.url || p.host
+  return p.detail || p.note || ''
+}
+const expandedSources = ref(new Set())
+const expandedSourceTexts = ref(new Set())
 const streaming = ref(false)
 const stopping = ref(false)
-const creating = ref(false)
 const error = ref('')
 const scroller = ref(null)
 const inputEl = ref(null)
@@ -890,17 +961,23 @@ function taskMaxWidth() {
   return Math.min(760, Math.max(360, Math.round(window.innerWidth * 0.62)))
 }
 const {
-  width: sessionWidth,
-  setWidth: setSessionWidth,
-  save: saveSessionWidth,
-  reset: resetSessionWidth
-} = usePanelWidth('chat-sessions', { fallback: 248, min: 180, max: 420 })
-const {
   width: taskWidth,
   setWidth: setTaskWidth,
   save: saveTaskWidth,
   reset: resetTaskWidth
 } = usePanelWidth('chat-task', { fallback: 340, min: 300, max: taskMaxWidth })
+const {
+  width: filesWidth,
+  setWidth: setFilesWidth,
+  save: saveFilesWidth,
+  reset: resetFilesWidth
+} = usePanelWidth('chat-files', { fallback: 270, min: 220, max: 420 })
+const filesPanelEl = ref(null)
+const filesOpen = ref(true)
+function toggleFilesPanel() {
+  filesOpen.value = !filesOpen.value
+  if (filesOpen.value) nextTick(() => filesPanelEl.value && filesPanelEl.value.refresh())
+}
 const memory = ref(null)
 const memLoading = ref(false)
 const workflowRun = ref(null)
@@ -942,17 +1019,9 @@ const budgetSaving = ref(false)
 const budgetAsk = ref(null) // { text, raise, sid }
 const compressionModal = ref(null)
 const archiveModal = ref(null)
-const sessionQuery = ref('')
-const renamingId = ref('')
-const renameText = ref('')
 const hasMoreMessages = ref(false)
 const loadingMore = ref(false)
 const MSG_PAGE = 200
-const filteredSessions = computed(() => {
-  const q = sessionQuery.value.trim().toLowerCase()
-  if (!q) return sessions.value
-  return sessions.value.filter((s) => String(s.title || '').toLowerCase().includes(q))
-})
 const userOverflow = reactive({}) // 用户消息是否超过 2 行
 const expandedUsers = reactive(new Set()) // 已展开的用户消息
 
@@ -1126,6 +1195,10 @@ function shortArgs(args) {
     else if (args.command) text = args.command
     else if (args.query) text = args.query
     else if (args.expression) text = args.expression
+    else if (args.code) {
+      const line = String(args.code).split('\n').map((s) => s.trim()).find((s) => s && !s.startsWith('#')) || ''
+      text = line ? `Python：${line}` : '运行 Python 代码'
+    }
     else if (args.url) text = args.url
     else if (args.goal) text = args.goal
     else if (args.content) text = args.content.replace(/\s+/g, ' ')
@@ -1136,27 +1209,72 @@ function shortArgs(args) {
   return text.length > 64 ? text.slice(0, 64) + '…' : text
 }
 function toolBrief(tc) {
+  if (tc.name === 'python_exec') return shortArgs(tc.args)
   if (tc.env && tc.env.summary) return tc.env.summary
-  if (tc.name === 'python_exec') return (tc.args.code || '').split('\n')[0].slice(0, 64)
   return shortArgs(tc.args)
+}
+
+// 过程类工具默认省略明细：连续多次调用合并为一行摘要，让用户知道发生了什么、不刷屏
+const QUIET_TOOLS = new Set(['python_exec', 'fs_read', 'fs_list', 'fs_search', 'calculator', 'kb_search', 'recall'])
+function toolGroups(list) {
+  const out = []
+  let buf = []
+  const flush = () => {
+    if (!buf.length) return
+    if (buf.length === 1) {
+      out.push({ key: buf[0].id, items: buf })
+    } else {
+      const done = buf.filter((c) => !c.pending)
+      const running = buf.some((c) => c.pending)
+      const retryCount = buf.filter((c) => isQuietFail(c)).length
+      const duration_ms = done.length ? done.reduce((s, c) => s + (c.duration_ms || 0), 0) : null
+      const names = [...new Set(buf.map((c) => c.name))]
+      const label = names.length === 1 ? toolLabel(names[0]) : '过程操作'
+      const last = done[done.length - 1] || buf[buf.length - 1]
+      out.push({
+        key: buf[0].id,
+        items: buf,
+        label,
+        brief: `已省略 ${buf.length - 1} 条明细 · ${toolBrief(last)}`,
+        running,
+        retryCount,
+        duration_ms,
+      })
+    }
+    buf = []
+  }
+  for (const tc of list || []) {
+    if (QUIET_TOOLS.has(tc.name) && !(tc.approval && tc.approval.decision == null)) {
+      buf.push(tc)
+    } else {
+      flush()
+      out.push({ key: tc.id, items: [tc] })
+    }
+  }
+  flush()
+  return out
 }
 function isFailed(tc) {
   return !!(tc.error || (tc.env && tc.env.ok === false))
 }
+// 过程类工具（代码试探、读文件等）的中间失败不算报错，降级为「重试」温和提示
+function isQuietFail(tc) {
+  return QUIET_TOOLS.has(tc.name) && isFailed(tc)
+}
 function stateClass(tc) {
-  if (tc.error) return 'ico-alert'
   const code = tc.env && tc.env.ok === false ? tc.env.code : ''
-  if (['approval_denied', 'plan_rejected', 'danger_rejected'].includes(code)) return 'ico-alert'
+  if (['approval_denied', 'plan_rejected', 'danger_rejected'].includes(code) || tc.error) return 'ico-alert'
   if (code === 'interrupted') return 'ico-muted'
+  if (isQuietFail(tc)) return 'ico-warn'
   if (tc.env && tc.env.ok === false) return 'ico-alert'
   return 'ico-check'
 }
 function stateText(tc) {
-  if (tc.error) return '失败'
   const code = tc.env && tc.env.ok === false ? tc.env.code : ''
   if (['approval_denied', 'plan_rejected', 'danger_rejected'].includes(code)) return '已拒绝'
   if (code === 'interrupted') return '已中断'
-  if (tc.env && tc.env.ok === false) return '失败'
+  if (isQuietFail(tc)) return '未成功'
+  if (tc.error || (tc.env && tc.env.ok === false)) return '失败'
   return '完成'
 }
 function quickPreview(tc) {
@@ -1523,6 +1641,7 @@ async function raiseBudgetAndContinue() {
 }
 
 function thinkLabel(m) {
+  if (m.step && m.step.label) return m.step.label
   const t = (now.value - (m.phaseAt || m.startedAt || now.value)) / 1000
   if (m.phase === 'tool') return t < 2.2 ? '正在阅读工具结果…' : '正在整理思路…'
   if (m.phase === 'understand') return t < 2.4 ? '正在理解问题…' : '正在规划接下来的步骤…'
@@ -1665,15 +1784,44 @@ function quoteUser(m) {
 /* ---------------- 产物预览 / 撤销 ---------------- */
 
 function openPreview(info) {
-  if (!info || !info.id) return
+  if (!info || (!info.id && !info.file_path)) return
   previewArtifact.value = { ...info }
 }
 
 function onArtifactDeleted() {
   showToast('产物已删除')
+  emitRefresh('files')
   refreshContext()
   if (taskOpen.value) loadMemory()
 }
+
+function onFilesChanged() {
+  refreshContext()
+  if (taskOpen.value) loadMemory()
+}
+
+// 文件侧栏「附到输入框」：直接复用已写入工作区的文件，不重复上传
+watch(uiAttachFile, (req) => {
+  if (!req || !req.path) return
+  if (attachments.value.some((a) => a.path === req.path && a.status !== 'error')) {
+    showToast('该文件已经在输入框里了')
+    return
+  }
+  if (attachments.value.length >= MAX_ATTACH_COUNT) {
+    showToast(`输入框最多添加 ${MAX_ATTACH_COUNT} 个文件`)
+    return
+  }
+  attachments.value.push(reactive({
+    uid: ++attachSeq,
+    name: req.name || req.path.split('/').pop() || '文件',
+    size: req.size || 0,
+    image: /\.(png|jpe?g|gif|webp|bmp)$/i.test(req.name || ''),
+    path: req.path,
+    status: 'done',
+    error: ''
+  }))
+  showToast(`已附到输入框：${req.name || req.path}`)
+})
 
 const rolledIds = computed(() => {
   const set = new Set()
@@ -2166,13 +2314,6 @@ async function loadEarlier() {
   }
 }
 
-async function loadSessions(selectFirst = true) {
-  sessions.value = await api.get('/sessions')
-  if (!currentId.value && sessions.value.length && selectFirst) {
-    await selectSession(sessions.value[0].id)
-  }
-}
-
 async function loadWorkflowState(id) {
   try {
     const res = await api.get(`/sessions/${id}/workflow-run`)
@@ -2182,8 +2323,7 @@ async function loadWorkflowState(id) {
   }
 }
 
-async function selectSession(id) {
-  if (streaming.value) return
+async function loadSession(id) {
   currentId.value = id
   error.value = ''
   workflowRun.value = null
@@ -2203,100 +2343,37 @@ async function selectSession(id) {
   if (taskOpen.value) loadMemory()
 }
 
-async function newSession() {
-  if (streaming.value) return
-  creating.value = true
-  try {
-    const s = await api.post('/sessions', {})
-    sessions.value.unshift(s)
-    currentId.value = s.id
-    messages.value = []
-    error.value = ''
-    workflowRun.value = null
-    wfPaused.value = null
-    memory.value = null
-    ctxInfo.value = null
-    lastComplexity.value = null
-    slowPrompts.value = []
-    budgetAsk.value = null
-    compressionModal.value = null
-    archiveModal.value = null
-    hasMoreMessages.value = false
-    atBottom.value = true
-    nextTick(() => inputEl.value && inputEl.value.focus())
-    await refreshContext()
-  } catch (e) {
-    error.value = e.message || String(e)
-  } finally {
-    creating.value = false
-  }
+function resetChatState() {
+  messages.value = []
+  error.value = ''
+  workflowRun.value = null
+  wfPaused.value = null
+  memory.value = null
+  ctxInfo.value = null
+  lastComplexity.value = null
+  slowPrompts.value = []
+  budgetAsk.value = null
+  compressionModal.value = null
+  archiveModal.value = null
+  hasMoreMessages.value = false
+  atBottom.value = true
 }
 
-function startRename(s) {
-  if (renamingId.value) return
-  renamingId.value = s.id
-  renameText.value = s.title || ''
-  nextTick(() => {
-    const el = document.querySelector('.session-rename-input')
-    if (el) {
-      el.focus()
-      el.select()
-    }
-  })
-}
-
-function cancelRename() {
-  renamingId.value = ''
-  renameText.value = ''
-}
-
-async function commitRename(s) {
-  if (renamingId.value !== s.id) return
-  const title = renameText.value.trim().slice(0, 80)
-  renamingId.value = ''
-  if (!title || title === s.title) return
-  const prev = s.title
-  s.title = title
-  try {
-    const updated = await api.patch(`/sessions/${s.id}`, { title })
-    Object.assign(s, updated)
-  } catch (e) {
-    s.title = prev
-    showToast(`重命名失败：${e.message || e}`)
-  }
-}
-
-async function removeSession(s) {
-  if (streaming.value) return
-  const ok = await confirmDialog({
-    title: '删除对话',
-    message: `确定删除对话「${s.title}」？\n对话消息、任务记忆与压缩存档都会一并删除，无法恢复。`,
-    confirmText: '删除',
-    danger: true
-  })
-  if (!ok) return
-  const id = s.id
-  try {
-    await api.del(`/sessions/${id}`)
-  } catch (e) {
-    error.value = e.message || String(e)
+onSessionSelect((id) => {
+  sessionStreaming.value = streaming.value
+  if (!id) {
+    resetChatState()
     return
   }
-  sessions.value = sessions.value.filter((x) => x.id !== id)
-  if (currentId.value === id) {
-    currentId.value = ''
-    messages.value = []
-    memory.value = null
-    ctxInfo.value = null
-    workflowRun.value = null
-    wfPaused.value = null
-    budgetAsk.value = null
-    compressionModal.value = null
-    archiveModal.value = null
-    hasMoreMessages.value = false
-    if (sessions.value.length) await selectSession(sessions.value[0].id)
-  }
-}
+  return loadSession(id)
+})
+onSessionCreate(() => {
+  resetChatState()
+  nextTick(() => inputEl.value && inputEl.value.focus())
+})
+onSessionRemove((id) => {
+  if (currentId.value === id) resetChatState()
+})
 
 /* ---------------- 计时器（思考状态条用） ---------------- */
 
@@ -2330,12 +2407,203 @@ async function stop() {
   }, 4000)
 }
 
-async function send() {
-  const text = input.value.trim()
-  if (!text || streaming.value) return
+function toggleSources(key) {
+  const s = new Set(expandedSources.value)
+  if (s.has(key)) s.delete(key)
+  else s.add(key)
+  expandedSources.value = s
+}
+
+function toggleSourceText(key) {
+  const s = new Set(expandedSourceTexts.value)
+  if (s.has(key)) s.delete(key)
+  else s.add(key)
+  expandedSourceTexts.value = s
+}
+
+function sourcesSummary(sources) {
+  const list = sources || []
+  const names = [...new Set(list.map((s) => s.doc).filter(Boolean))]
+  const label = names.length === 1 ? names[0] : names.length ? `${names[0]} 等 ${names.length} 份文档` : `${list.length} 段`
+  return `${label} · ${list.length} 段`
+}
+
+function chooseOption(opt) {
+  const d = questionDock.value
+  if (!d || d.busy || streaming.value) return
+  const q = d.questions[d.index]
+  if (!q) return
+  d.answers.push({ question: q.title, choice: opt.label })
+  d.customizing = false
   input.value = ''
+  nextTick(autoGrow)
+  advanceQuestions()
+}
+
+function startCustomChoice() {
+  const d = questionDock.value
+  if (!d || d.busy || streaming.value) return
+  d.customizing = true
+  nextTick(() => inputEl.value && inputEl.value.focus())
+}
+
+function chooseDefault() {
+  const d = questionDock.value
+  if (!d || d.busy || streaming.value) return
+  const key = d.key
+  const choice = d.defaultChoice || '默认方案'
+  const target = messages.value.find((m) => m._k === key)
+  if (target) target.answerChoices = [{ question: '按推荐默认方案', choice }]
+  questionDock.value = null
+  sendPrompt(`我已选择按默认方案继续：${choice}。请直接据此完成上面的任务并输出成品，不要再重复提问。`, { silentUser: true })
+}
+
+function advanceQuestions() {
+  const d = questionDock.value
+  if (!d) return
+  if (d.index + 1 < d.questions.length) {
+    d.index += 1
+    return
+  }
+  const answers = d.answers.slice()
+  const target = messages.value.find((m) => m._k === d.key)
+  if (target) target.answerChoices = answers
+  questionDock.value = null
+  const lines = answers.map((a, i) => `${i + 1}. ${a.question} → ${a.choice}`).join('\n')
+  sendPrompt(`我已按界面选项确认以下要求，请直接据此完成上面的任务并输出成品，不要再重复提问：\n${lines}`, { silentUser: true })
+}
+
+/* ---------------- 拖入 / 粘贴 / 选择文件 → 上传到输入框 ---------------- */
+
+const MAX_UPLOAD_SIZE = 20 * 1024 * 1024
+const MAX_ATTACH_COUNT = 10
+let attachSeq = 0
+let dragDepth = 0
+
+function hasFiles(e) {
+  const dt = e && e.dataTransfer
+  return !!(dt && dt.types && Array.from(dt.types).includes('Files'))
+}
+function onDragEnter(e) {
+  if (!hasFiles(e)) return
+  e.preventDefault()
+  dragDepth += 1
+  fileDrag.value = true
+}
+function onDragOver(e) {
+  if (!hasFiles(e)) return
+  e.preventDefault()
+  if (e.dataTransfer) e.dataTransfer.dropEffect = 'copy'
+  fileDrag.value = true
+}
+function onDragLeave(e) {
+  if (!hasFiles(e)) return
+  dragDepth = Math.max(0, dragDepth - 1)
+  if (dragDepth === 0) fileDrag.value = false
+}
+function onDrop(e) {
+  if (!hasFiles(e)) return
+  e.preventDefault()
+  dragDepth = 0
+  fileDrag.value = false
+  if (e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files.length) addFiles(e.dataTransfer.files)
+}
+function onPaste(e) {
+  const files = e.clipboardData && e.clipboardData.files
+  if (files && files.length) {
+    e.preventDefault()
+    addFiles(files)
+  }
+}
+function onPickFiles(e) {
+  const files = e.target.files
+  e.target.value = ''
+  if (files && files.length) addFiles(files)
+}
+function removeAttachment(uid) {
+  attachments.value = attachments.value.filter((a) => a.uid !== uid)
+}
+function attachmentPayload() {
+  return attachments.value
+    .filter((a) => a.status === 'done' && a.path)
+    .map((a) => ({ path: a.path, name: a.name || a.path, size: a.size || 0 }))
+}
+
+async function addFiles(fileList) {
+  const files = Array.from(fileList || [])
+  if (!files.length) return
+  const room = MAX_ATTACH_COUNT - attachments.value.length
+  if (room <= 0) {
+    showToast(`输入框最多添加 ${MAX_ATTACH_COUNT} 个文件`)
+    return
+  }
+  const batch = files.slice(0, room)
+  if (files.length > room) showToast(`一次最多添加 ${MAX_ATTACH_COUNT} 个文件，其余已忽略`)
+  const stamp = `${new Date().toISOString().slice(0, 19).replace(/[-:T]/g, '')}_${Math.random().toString(16).slice(2, 6)}`
+  const items = batch.map((f) => {
+    const safe = String(f.name || '未命名文件').replace(/[\\/:*?"<>|\r\n]/g, '_')
+    const item = reactive({
+      uid: ++attachSeq,
+      name: safe,
+      size: f.size || 0,
+      image: /^image\//.test(f.type || ''),
+      path: '',
+      status: 'uploading',
+      error: ''
+    })
+    attachments.value.push(item)
+    return { f, item, rel: `uploads/${stamp}/${safe}` }
+  })
+  await Promise.all(items.map(async ({ f, item, rel }) => {
+    if (f.size > MAX_UPLOAD_SIZE) {
+      item.status = 'error'
+      item.error = '文件超过 20MB 限制'
+      showToast(`${item.name} 超过 20MB 限制`)
+      return
+    }
+    try {
+      const res = await uploadFile('/workspace/upload', f, { path: rel })
+      item.path = res.path || rel
+      item.size = res.size || f.size
+      item.status = 'done'
+      emitRefresh('files')
+    } catch (e) {
+      item.status = 'error'
+      item.error = e.message || String(e)
+      showToast(`上传 ${item.name} 失败：${item.error}`)
+    }
+  }))
+}
+
+async function send() {
+  if (streaming.value) return
+  if (attachments.value.some((a) => a.status === 'uploading')) {
+    showToast('文件还在上传中，稍等一下再发送')
+    return
+  }
+  if (attachments.value.some((a) => a.status === 'error')) {
+    showToast('有文件上传失败，请点 × 移除后重试')
+    return
+  }
+  const text = input.value.trim()
+  const attached = attachmentPayload()
+  const fullText = text || (attached.length ? '请处理我上传的文件' : '')
+  const d = questionDock.value
+  if (d && d.customizing) {
+    if (!fullText) return
+    input.value = ''
+    attachments.value = []
+    resetInputHeight()
+    d.answers.push({ question: d.questions[d.index].title, choice: fullText })
+    d.customizing = false
+    advanceQuestions()
+    return
+  }
+  if (!fullText) return
+  input.value = ''
+  attachments.value = []
   resetInputHeight()
-  await sendPrompt(text)
+  await sendPrompt(fullText, { attachments: attached })
 }
 
 async function sendPrompt(text, opts = {}) {
@@ -2343,9 +2611,15 @@ async function sendPrompt(text, opts = {}) {
   if (!text || streaming.value) return false
   error.value = ''
   slowPrompts.value = []
+  questionDock.value = null
   let pausedByBudget = false
   let pausedBudget = null
-  const userMsg = { _k: nextKey(), role: 'user', content: text }
+  const userMsg = {
+    _k: nextKey(),
+    role: 'user',
+    content: text,
+    attachments: opts.attachments || []
+  }
   const startedAt = Date.now()
   // 用 reactive 包一层：流式渐显每帧改 content 时才能触发视图更新（普通对象改属性不会触发）
   const assistant = reactive({
@@ -2359,7 +2633,9 @@ async function sendPrompt(text, opts = {}) {
     thinking: true,
     phase: 'understand',
     phaseAt: startedAt,
-    startedAt
+    startedAt,
+    step: null,
+    stepCount: 0
   })
 
   /* ---- 流式渐显：模型输出按节奏逐步呈现，避免整段突然跳出 ---- */
@@ -2431,9 +2707,10 @@ async function sendPrompt(text, opts = {}) {
       currentId.value = s.id
     }
     streaming.value = true
+    sessionStreaming.value = true
     stopping.value = false
 
-    messages.value.push(userMsg)
+    if (!opts.silentUser) messages.value.push(userMsg)
     messages.value.push(assistant)
     nextTick(measureUsers)
     atBottom.value = true
@@ -2448,12 +2725,20 @@ async function sendPrompt(text, opts = {}) {
         onToken: (t) => {
           if (!t) return
           reveal.raw += t
-          if (assistant.thinking) assistant.thinking = false
+          assistant.phase = 'answer'
           kickReveal()
         },
         onEvent: (event, payload) => {
-          if (event === 'tool_call') {
-            assistant.thinking = false
+          if (event === 'step') {
+            assistant.step = payload
+            assistant.stepCount = payload.id || assistant.stepCount
+            assistant.phase = payload.phase || assistant.phase
+            assistant.phaseAt = Date.now()
+            assistant.thinking = true
+            scrollToBottom()
+          } else if (event === 'tool_call') {
+            if (payload.id && assistant.toolCalls.some((c) => c.id === payload.id)) return
+            assistant.thinking = true
             assistant.toolCalls.push({
               id: payload.id,
               name: payload.name,
@@ -2485,6 +2770,10 @@ async function sendPrompt(text, opts = {}) {
               tc.error = !!payload.error
               tc.duration_ms = payload.duration_ms
               tc.pending = false
+              if (tc.env && tc.env.ok && tc.env.data && tc.env.data.preview && tc.env.data.preview.id) {
+                tc.autoOpen = true
+                emitRefresh('files')
+              }
             }
             if (!assistant.toolCalls.some((c) => c.pending)) {
               assistant.phase = 'tool'
@@ -2532,7 +2821,7 @@ async function sendPrompt(text, opts = {}) {
           kickReveal(0)
         }
       },
-      { signal: controller.signal, forceBudget: !!opts.forceBudget }
+      { signal: controller.signal, forceBudget: !!opts.forceBudget, attachments: opts.attachments || [] }
     )
     // 等剩余文字渐显收尾后再结束「生成中」状态，避免内容突然整段跳出
     await drainReveal()
@@ -2615,6 +2904,7 @@ async function sendPrompt(text, opts = {}) {
     settleReveal()
     assistant.content = reveal.raw
     streaming.value = false
+    sessionStreaming.value = false
     stopping.value = false
     controller = null
     slowPrompts.value = []
@@ -2632,14 +2922,18 @@ async function sendPrompt(text, opts = {}) {
 async function bootFromQuery(sid) {
   await loadSessions(false)
   if (sid) {
-    await selectSession(sid)
+    if (sid === currentId.value && messages.value.length === 0) await loadSession(sid)
+    else await selectSession(sid)
     await autoRunWorkflow()
+  } else if (currentId.value && messages.value.length === 0 && !streaming.value) {
+    await loadSession(currentId.value)
   } else if (!currentId.value && sessions.value.length) {
     await selectSession(sessions.value[0].id)
   }
 }
 
 onMounted(() => {
+  if (window.innerWidth < 1100) filesOpen.value = false
   clockTimer = setInterval(() => {
     now.value = Date.now()
   }, 1000)
@@ -2652,6 +2946,26 @@ watch(
     if (typeof sid === 'string' && sid && sid !== currentId.value && !streaming.value) {
       bootFromQuery(sid)
     }
+  }
+)
+
+// 回答结束后解析「问题：1./2./3.」并在输入框上方生成逐题交互条
+watch(
+  () => {
+    const last = messages.value[messages.value.length - 1]
+    return last && last.role === 'assistant' && !last.streaming ? `${last._k}|${(last.content || '').length}` : ''
+  },
+  () => {
+    if (streaming.value) return
+    const last = messages.value[messages.value.length - 1]
+    if (!last || last.role !== 'assistant' || last.answerChoices) {
+      questionDock.value = null
+      return
+    }
+    const parsed = parseQuestionOptions(last.content)
+    questionDock.value = parsed
+      ? { key: last._k, ...parsed, index: 0, answers: [], customizing: false, busy: false }
+      : null
   }
 )
 
