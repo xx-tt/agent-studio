@@ -11,7 +11,7 @@
      可以选择安装目录（默认 %LOCALAPPDATA%\Programs\AgentStudio），点「开始安装」即可
   3. 安装向导会自动补齐运行依赖、创建桌面 / 开始菜单快捷方式并启动应用
      （命令行方式：一键安装.bat -NoUi -InstallDir "路径" -NoStart -NoShortcuts）
-  4. 启动后到「设置」里选供应商并填 API Key（默认 DeepSeek 预设），即可开始对话
+  4. 启动后到「设置」里添加模型并填 API Key（任意 OpenAI 兼容接口均可），即可开始对话
   5. 所有数据、下载与产物都保存在安装目录内（data / downloads / electron-data）
 
 说明：
