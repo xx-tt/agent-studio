@@ -5,6 +5,20 @@
 
 > 本仓库只提供可直接安装使用的**发布包**（`AgentTest-*.zip`，已含运行所需的程序文件与安装脚本），不提供开发仓库与开发资料（测试、设计文档、构建脚本等）。
 
+## 界面预览
+
+![对话与工具调用](docs/screenshots/01-chat.png)
+
+*对话 + 工具调用：读取工作区的 Excel → 执行 Python 计算 → 生成带图表的 PPTX，每一步都实时展示*
+
+| 深色主题 | AI 构建工作流 |
+|:---:|:---:|
+| ![深色主题](docs/screenshots/02-chat-dark.png) | ![AI 构建工作流](docs/screenshots/03-workflow-build.png) |
+| 深色主题 | 从对话直接归纳步骤、校验并生成可复用的工作流 |
+| **技能库** | **工作流** |
+| ![技能库](docs/screenshots/04-skills.png) | ![工作流](docs/screenshots/05-workflows.png) |
+| 提示词技能与可执行 Python 技能 | 保存好的多步工作流，填参即可一键运行 |
+
 ## 下载
 
 直接下载本仓库根目录里的安装包：
