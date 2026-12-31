@@ -1,0 +1,11 @@
+build/
+backend/.venv/
+node_modules/
+data/
+downloads/
+electron-data/
+releases/
+*.log
+frontend/dist/
+__pycache__/
+*.pyc
