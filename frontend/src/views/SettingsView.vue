@@ -35,30 +35,36 @@
 
     <div class="card">
       <h3>添加模型</h3>
-      <div class="presets">
-        <button
-          v-for="p in PRESETS"
-          :key="p.label"
-          class="preset-chip"
-          :class="{ active: form.base_url === p.base_url }"
-          @click="applyPreset(p)"
-        >
-          {{ p.label }}
-        </button>
+      <div class="preset-groups">
+        <div v-for="g in PRESET_GROUPS" :key="g.key" class="preset-group">
+          <div class="preset-group-title">{{ g.label }}</div>
+          <div class="presets">
+            <button
+              v-for="p in presetsOf(g.key)"
+              :key="p.label"
+              class="preset-chip"
+              :class="{ active: form.base_url === p.base_url && form.model === p.model }"
+              @click="applyPreset(p)"
+            >
+              {{ p.label }}
+            </button>
+          </div>
+        </div>
       </div>
       <div class="form-grid">
         <label>名称<input v-model="form.name" placeholder="DeepSeek" /></label>
         <label>类型
           <select v-model="form.kind">
             <option value="chat">对话模型</option>
+            <option value="embedding">向量模型（知识库混合检索用）</option>
             <option value="vision">视觉模型（桌面截屏用）</option>
           </select>
         </label>
-        <label>模型名<input v-model="form.model" placeholder="deepseek-chat" /></label>
+        <label>模型名<input v-model="form.model" placeholder="deepseek-v4-flash" /></label>
         <label class="span-2">
           Base URL
           <input v-model="form.base_url" placeholder="https://api.deepseek.com/v1" />
-          <span class="form-hint">OpenAI 兼容地址，填到 /v1 即可，系统自动拼接 /chat/completions</span>
+          <span class="form-hint">OpenAI 兼容地址，如 https://api.deepseek.com/v1 或 https://ark.cn-beijing.volces.com/api/v3，系统自动拼接对应接口路径</span>
         </label>
         <label class="span-2">
           API Key
@@ -337,16 +343,50 @@ import { api } from '../api/client'
 import AppIcon from '../components/AppIcon.vue'
 import { confirmDialog } from '../utils/confirm'
 
-const PRESETS = [
-  { label: 'DeepSeek', name: 'DeepSeek', base_url: 'https://api.deepseek.com/v1', model: 'deepseek-chat' },
-  { label: '通义千问', name: '通义千问', base_url: 'https://dashscope.aliyuncs.com/compatible-mode/v1', model: 'qwen-plus' },
-  { label: '智谱 GLM', name: '智谱 GLM', base_url: 'https://open.bigmodel.cn/api/paas/v4', model: 'glm-4-plus' },
-  { label: 'Kimi', name: 'Kimi', base_url: 'https://api.moonshot.cn/v1', model: 'moonshot-v1-8k' },
-  { label: 'OpenAI', name: 'OpenAI', base_url: 'https://api.openai.com/v1', model: 'gpt-4o-mini' },
-  { label: '硅基流动', name: '硅基流动', base_url: 'https://api.siliconflow.cn/v1', model: 'deepseek-ai/DeepSeek-V3' },
-  { label: 'Qwen-VL（视觉）', name: '通义千问视觉', base_url: 'https://dashscope.aliyuncs.com/compatible-mode/v1', model: 'qwen-vl-plus', kind: 'vision' },
-  { label: 'GLM-4V（视觉）', name: '智谱 GLM 视觉', base_url: 'https://open.bigmodel.cn/api/paas/v4', model: 'glm-4v-plus', kind: 'vision' }
+const PRESET_GROUPS = [
+  { key: 'chat', label: '对话模型' },
+  { key: 'embedding', label: '向量模型（知识库混合检索）' },
+  { key: 'vision', label: '视觉模型（桌面截屏理解）' }
 ]
+
+const DS = 'https://api.deepseek.com/v1'
+const QWEN = 'https://dashscope.aliyuncs.com/compatible-mode/v1'
+const GLM = 'https://open.bigmodel.cn/api/paas/v4'
+const MOONSHOT = 'https://api.moonshot.cn/v1'
+const SILICON = 'https://api.siliconflow.cn/v1'
+const ARK = 'https://ark.cn-beijing.volces.com/api/v3'
+const HUNYUAN = 'https://api.hunyuan.cloud.tencent.com/v1'
+
+const PRESETS = [
+  // 对话模型
+  { label: 'DeepSeek', name: 'DeepSeek', base_url: DS, model: 'deepseek-v4-flash', group: 'chat' },
+  { label: 'DeepSeek V4 Pro', name: 'DeepSeek V4 Pro', base_url: DS, model: 'deepseek-v4-pro', group: 'chat' },
+  { label: '通义千问', name: '通义千问', base_url: QWEN, model: 'qwen3.5-plus', group: 'chat' },
+  { label: '智谱 GLM', name: '智谱 GLM', base_url: GLM, model: 'glm-5.1', group: 'chat' },
+  { label: 'Kimi', name: 'Kimi', base_url: MOONSHOT, model: 'kimi-k2.6', group: 'chat' },
+  { label: '豆包·火山方舟', name: '豆包', base_url: ARK, model: 'doubao-seed-2-2-turbo-261215', group: 'chat' },
+  { label: '腾讯混元', name: '腾讯混元', base_url: HUNYUAN, model: 'hunyuan-turbos-latest', group: 'chat' },
+  { label: '腾讯 TokenHub', name: '腾讯 TokenHub', base_url: 'https://tokenhub.tencentmaas.com/v1', model: 'hy3-preview', group: 'chat' },
+  { label: '百度千帆', name: '百度千帆', base_url: 'https://qianfan.baidubce.com/v2', model: 'ernie-5.5-flash-preview', group: 'chat' },
+  { label: 'MiniMax', name: 'MiniMax', base_url: 'https://api.minimaxi.com/v1', model: 'MiniMax-M2.7', group: 'chat' },
+  { label: '阶跃星辰', name: '阶跃星辰', base_url: 'https://api.stepfun.com/v1', model: 'step-5', group: 'chat' },
+  { label: '硅基流动', name: '硅基流动', base_url: SILICON, model: 'deepseek-ai/DeepSeek-V3', group: 'chat' },
+  { label: 'OpenAI', name: 'OpenAI', base_url: 'https://api.openai.com/v1', model: 'gpt-4o-mini', group: 'chat' },
+  // 向量模型
+  { label: '通义千问向量', name: '通义千问向量', base_url: QWEN, model: 'text-embedding-v4', group: 'embedding' },
+  { label: '智谱 GLM 向量', name: '智谱 GLM 向量', base_url: GLM, model: 'embedding-3', group: 'embedding' },
+  { label: '硅基流动向量', name: '硅基流动向量', base_url: SILICON, model: 'BAAI/bge-m3', group: 'embedding' },
+  { label: '腾讯混元向量', name: '腾讯混元向量', base_url: HUNYUAN, model: 'hunyuan-embedding', group: 'embedding' },
+  // 视觉模型
+  { label: '通义千问视觉', name: '通义千问视觉', base_url: QWEN, model: 'qwen3.5-plus', group: 'vision' },
+  { label: '智谱 GLM 视觉', name: '智谱 GLM 视觉', base_url: GLM, model: 'glm-5v-turbo', group: 'vision' },
+  { label: '腾讯混元视觉', name: '腾讯混元视觉', base_url: HUNYUAN, model: 'hunyuan-vision-latest', group: 'vision' },
+  { label: '阶跃星辰视觉', name: '阶跃星辰视觉', base_url: 'https://api.stepfun.com/v1', model: 'step-3.7-flash', group: 'vision' }
+]
+
+function presetsOf(group) {
+  return PRESETS.filter(p => p.group === group)
+}
 
 const MODEL_KIND_LABELS = { chat: '对话', embedding: '向量', vision: '视觉' }
 
@@ -361,7 +401,7 @@ const form = reactive({
   name: '',
   base_url: 'https://api.deepseek.com/v1',
   api_key: '',
-  model: 'deepseek-chat',
+  model: 'deepseek-v4-flash',
   kind: 'chat',
   is_default: true
 })
@@ -552,7 +592,7 @@ function applyPreset(p) {
   form.name = p.name
   form.base_url = p.base_url
   form.model = p.model
-  form.kind = p.kind || 'chat'
+  form.kind = p.kind || p.group || 'chat'
 }
 
 async function load() {
