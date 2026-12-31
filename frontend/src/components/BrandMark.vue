@@ -47,8 +47,8 @@
     <circle cx="32" cy="32" r="27" fill="url(#brand-glow)" />
     <g class="bm-body">
       <ellipse cx="32" cy="56.8" rx="10.5" ry="1.6" fill="#ffd989" opacity="0.16" />
-      <path d="M8.8 31 L13.6 27.6 L15.6 32 L13.6 36.4 Z" fill="url(#brand-gold2)" opacity="0.92" />
-      <path d="M55.2 31 L50.4 27.6 L48.4 32 L50.4 36.4 Z" fill="url(#brand-gold2)" opacity="0.92" />
+      <path d="M16.2 29.2 L10.2 29.6 L4.6 35.6 L11.4 34.2 Z" fill="url(#brand-gold2)" opacity="0.95" />
+      <path d="M47.8 29.2 L53.8 29.6 L59.4 35.6 L52.6 34.2 Z" fill="url(#brand-gold2)" opacity="0.95" />
       <path
         d="M32 10.6 Q33.6 10.7 34.8 12.4 L48.4 29.4 Q50.2 31.3 48.4 33.1 L34.4 51.6 Q32 54.6 29.6 51.6 L15.6 33.1 Q13.8 31.3 15.6 29.4 L29.2 12.4 Q30.4 10.7 32 10.6 Z"
         fill="url(#brand-gold)"
