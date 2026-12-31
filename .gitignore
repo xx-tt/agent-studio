@@ -7,3 +7,5 @@ electron-data/
 releases/
 *.log
 frontend/dist/
+__pycache__/
+*.pyc
