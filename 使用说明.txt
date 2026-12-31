@@ -1,4 +1,4 @@
-﻿Agent 测试版 - 便携版 v0.4.0
+﻿Agent 测试版 - 便携版 v0.5.0
 
 运行要求（Windows 10/11 64 位）：
   - Python 3.10 - 3.13（安装时勾选 Add python.exe to PATH）
