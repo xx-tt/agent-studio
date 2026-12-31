@@ -120,6 +120,52 @@
       </div>
     </div>
 
+    <!-- MCP 服务器 -->
+    <div class="card">
+      <div class="browser-head">
+        <h3>MCP 服务器（{{ mcpServers.length }}）</h3>
+        <button class="btn sm" @click="loadMcp">刷新</button>
+      </div>
+      <div class="config-meta">
+        通过 MCP 标准协议接入第三方工具服务（本地 stdio 传输）：填启动命令与参数，连接成功后工具会出现在「工具」页的「MCP 工具」分组里，
+        对话中即可调用。未标记「信任」的 server，其工具每次调用前都会弹批准卡片；server 进程按需启动、保持常驻，应用退出时一并关闭。
+      </div>
+      <div v-if="mcpServers.length === 0" class="empty-tip">
+        还没有 MCP 服务器。例如文件系统 server：命令填 npx，参数每行一个：-y / @modelcontextprotocol/server-filesystem / D:/some/dir。
+      </div>
+      <div v-for="s in mcpServers" :key="s.id" class="config-row">
+        <div class="config-main">
+          <div class="config-name">
+            {{ s.name }}
+            <span class="tag" :class="{ warn: s.status === 'error' }">{{ MCP_STATUS_LABELS[s.status] || s.status }}</span>
+            <span v-if="s.trusted" class="tag">信任</span>
+            <span v-if="!s.enabled" class="tag warn">已停用</span>
+          </div>
+          <div class="config-meta">
+            {{ s.command }} {{ (s.args || []).join(' ') }} · {{ s.tool_count }} 个工具
+            <span v-if="s.status === 'error'"> · {{ s.error }}</span>
+          </div>
+        </div>
+        <div class="config-actions">
+          <label class="check" title="停用后其工具不会注册给 Agent">
+            <input type="checkbox" :checked="s.enabled" @change="toggleMcpFlag(s, 'enabled', $event)" /> 启用
+          </label>
+          <label class="check" title="信任后该 server 的工具调用不再弹批准卡片">
+            <input type="checkbox" :checked="s.trusted" @change="toggleMcpFlag(s, 'trusted', $event)" /> 信任
+          </label>
+          <button class="btn sm" :disabled="mcpBusy === s.id" @click="testMcp(s)">
+            {{ mcpBusy === s.id ? '连接中…' : '连接 / 测试' }}
+          </button>
+          <button class="btn sm" @click="editMcp(s)">编辑</button>
+          <button class="btn sm danger" @click="removeMcp(s)">删除</button>
+        </div>
+      </div>
+      <div class="form-foot">
+        <span class="config-meta">第一次使用请先点「连接 / 测试」，成功后该 server 的工具才会注册生效</span>
+        <button class="btn primary" @click="openMcpAdd">添加 MCP 服务器</button>
+      </div>
+    </div>
+
     <!-- 上下文与成本治理 -->
     <div class="card">
       <h3>上下文与成本治理</h3>
@@ -201,6 +247,49 @@
         </span>
         <input v-model="memForm.content" maxlength="500" placeholder="例如：回答默认用中文，代码用 Python" @keydown.enter="addMemory" />
         <button class="btn primary" :disabled="!memForm.content.trim()" @click="addMemory">记住</button>
+      </div>
+    </div>
+
+    <!-- 编辑 MCP 服务器 -->
+    <div v-if="mcpEdit.open" class="modal-mask" @click.self="mcpEdit.open = false">
+      <div class="modal-card">
+        <div class="modal-head">
+          <h3>{{ mcpEdit.id ? '编辑 MCP 服务器' : '添加 MCP 服务器' }}</h3>
+          <button class="icon-btn" @click="mcpEdit.open = false"><AppIcon name="close" :stroke-width="2" /></button>
+        </div>
+        <div class="modal-field">
+          <label>名称</label>
+          <input v-model="mcpEdit.name" maxlength="40" placeholder="filesystem" />
+        </div>
+        <div class="modal-field">
+          <label>启动命令</label>
+          <input v-model="mcpEdit.command" placeholder="npx / uvx / python / node" />
+          <div class="modal-sub">只填可执行命令，参数放下一栏；命令必须在本机能直接运行</div>
+        </div>
+        <div class="modal-field">
+          <label>启动参数（每行一个）</label>
+          <textarea v-model="mcpEdit.args" rows="3" placeholder="-y&#10;@modelcontextprotocol/server-filesystem&#10;D:/some/dir"></textarea>
+        </div>
+        <div class="modal-field">
+          <label>环境变量 KEY=VALUE（每行一个，可选）</label>
+          <textarea v-model="mcpEdit.env" rows="2" placeholder="API_KEY=xxx"></textarea>
+        </div>
+        <div class="modal-field">
+          <label>工作目录（可选）</label>
+          <input v-model="mcpEdit.cwd" placeholder="留空使用默认" />
+        </div>
+        <div class="modal-foot">
+          <label class="check" style="margin-right: auto">
+            <input type="checkbox" v-model="mcpEdit.enabled" /> 启用
+          </label>
+          <label class="check" style="margin-right: 12px" title="信任后该 server 的工具调用不再弹批准卡片">
+            <input type="checkbox" v-model="mcpEdit.trusted" /> 信任
+          </label>
+          <button class="btn" @click="mcpEdit.open = false">取消</button>
+          <button class="btn primary" :disabled="mcpEdit.saving" @click="saveMcp">
+            {{ mcpEdit.saving ? '保存中…' : '保存' }}
+          </button>
+        </div>
       </div>
     </div>
 
@@ -296,6 +385,127 @@ const gov = reactive({
 })
 const govInfo = ref(null)
 const govBusy = ref(false)
+
+// ---------------- MCP 服务器 ----------------
+
+const MCP_STATUS_LABELS = { starting: '启动中', running: '运行中', stopped: '已停止', error: '连接出错' }
+const mcpServers = ref([])
+const mcpBusy = ref('')
+const mcpEdit = reactive({
+  open: false,
+  id: null,
+  name: '',
+  command: '',
+  args: '',
+  env: '',
+  cwd: '',
+  enabled: true,
+  trusted: false,
+  saving: false
+})
+
+async function loadMcp() {
+  try {
+    mcpServers.value = await api.get('/mcp/servers')
+  } catch (e) {
+    notifySec(e.message || String(e), 'error')
+  }
+}
+
+function openMcpAdd() {
+  Object.assign(mcpEdit, {
+    open: true, id: null, name: '', command: '', args: '', env: '', cwd: '',
+    enabled: true, trusted: false, saving: false
+  })
+}
+
+function editMcp(s) {
+  Object.assign(mcpEdit, {
+    open: true,
+    id: s.id,
+    name: s.name || '',
+    command: s.command || '',
+    args: (s.args || []).join('\n'),
+    env: Object.entries(s.env || {}).map(([k, v]) => `${k}=${v}`).join('\n'),
+    cwd: s.cwd || '',
+    enabled: !!s.enabled,
+    trusted: !!s.trusted,
+    saving: false
+  })
+}
+
+async function saveMcp() {
+  if (!mcpEdit.name.trim() || !mcpEdit.command.trim()) {
+    notifySec('名称和启动命令不能为空', 'error')
+    return
+  }
+  mcpEdit.saving = true
+  try {
+    const body = {
+      name: mcpEdit.name.trim(),
+      command: mcpEdit.command.trim(),
+      args: mcpEdit.args,
+      env: mcpEdit.env,
+      cwd: mcpEdit.cwd.trim(),
+      enabled: !!mcpEdit.enabled,
+      trusted: !!mcpEdit.trusted
+    }
+    if (mcpEdit.id) {
+      await api.put(`/mcp/servers/${mcpEdit.id}`, body)
+      notifySec('已保存；如果改过命令或参数，请点「连接 / 测试」刷新工具清单', 'success')
+    } else {
+      await api.post('/mcp/servers', body)
+      notifySec('已添加；请点「连接 / 测试」建立连接并发现工具', 'success')
+    }
+    mcpEdit.open = false
+    await loadMcp()
+  } catch (e) {
+    notifySec(e.message || String(e), 'error')
+  } finally {
+    mcpEdit.saving = false
+  }
+}
+
+async function testMcp(s) {
+  mcpBusy.value = s.id
+  try {
+    const res = await api.post(`/mcp/servers/${s.id}/test`)
+    if (res.ok) notifySec(`连接成功，发现 ${res.tools.length} 个工具，已注册到「工具」页`, 'success')
+    else notifySec(`连接失败：${res.error || '未知错误'}`, 'error')
+  } catch (e) {
+    notifySec(e.message || String(e), 'error')
+  } finally {
+    mcpBusy.value = ''
+    loadMcp()
+  }
+}
+
+async function toggleMcpFlag(s, flag, ev) {
+  try {
+    await api.patch(`/mcp/servers/${s.id}`, { [flag]: ev.target.checked })
+    await loadMcp()
+  } catch (e) {
+    ev.target.checked = !ev.target.checked
+    notifySec(e.message || String(e), 'error')
+  }
+}
+
+async function removeMcp(s) {
+  const okDel = await confirmDialog({
+    title: '删除 MCP 服务器',
+    message: `确定删除 MCP 服务器「${s.name}」？其注册的工具会一并移除，正在运行的 server 进程会被关闭。`,
+    confirmText: '删除',
+    danger: true
+  })
+  if (!okDel) return
+  try {
+    await api.del(`/mcp/servers/${s.id}`)
+    await loadMcp()
+    notifySec('已删除', 'success')
+  } catch (e) {
+    notifySec(e.message || String(e), 'error')
+  }
+}
 
 const wsRootShown = computed(() => ws.root || '（使用默认 data/workspace）')
 
@@ -577,5 +787,6 @@ onMounted(() => {
   loadWorkspace()
   loadMemories()
   loadGovernance()
+  loadMcp()
 })
 </script>

@@ -469,6 +469,80 @@ def main() -> int:
         for n in desktop_names:
             client.patch(f"/api/tools/{n}", json={"enabled": False})
 
+        # ---------------- MCP（stdio server：注册 → 连接发现 → 审批闸门 → 信任后试跑 → 停用删除） ----------------
+        r = client.post(
+            "/api/mcp/servers",
+            json={"name": "demo", "command": str(PY), "args": str(ROOT / "tests" / "fake_mcp_server.py"), "env": "PYTHONIOENCODING=utf-8"},
+        )
+        check("MCP server 创建", r.status_code == 200 and r.json().get("slug") == "demo", r.text[:200])
+        mcp_id = r.json()["id"]
+        r = client.post("/api/mcp/servers", json={"name": "Demo", "command": "x"})
+        check("MCP 重名 slug 拒绝", r.status_code == 400, f"{r.status_code} {r.text[:120]}")
+        r = client.post(f"/api/mcp/servers/{mcp_id}/test")
+        test_body = r.json() if r.status_code == 200 else {}
+        check(
+            "MCP 连接发现工具",
+            r.status_code == 200 and test_body.get("ok") and [t["name"] for t in test_body.get("tools", [])] == ["echo", "add"],
+            f"{r.status_code} {r.text[:220]}",
+        )
+        mcp_names = ("mcp_demo_echo", "mcp_demo_add")
+        tools_list = client.get("/api/tools").json()
+        check(
+            "MCP 工具已注册到工具页",
+            all(any(t["name"] == n for t in tools_list) for n in mcp_names),
+            str([t["name"] for t in tools_list if t["name"].startswith("mcp_")]),
+        )
+        check(
+            "MCP 未信任标记每次确认",
+            all(t["confirm"] and t["category"] == "mcp" for t in tools_list if t["name"] in mcp_names),
+        )
+        r = client.post("/api/tools/mcp_demo_echo/run", json={"args": {"text": "hi"}})
+        try:
+            body = r.json()
+            run_env = json.loads(body.get("output") or "{}")
+        except Exception:
+            body, run_env = {}, {}
+        check(
+            "MCP 未信任试跑要求批准",
+            r.status_code == 200 and body.get("ok") is False and run_env.get("code") == "approval_required",
+            f"{r.status_code} {str(body)[:160]}",
+        )
+        r = client.patch(f"/api/mcp/servers/{mcp_id}", json={"trusted": True})
+        check("MCP 标记信任", r.status_code == 200 and r.json().get("trusted") is True, r.text[:160])
+        r = client.post("/api/tools/mcp_demo_echo/run", json={"args": {"text": "你好"}})
+        try:
+            body = r.json()
+            echo_env = json.loads(body.get("output") or "{}")
+        except Exception:
+            body, echo_env = {}, {}
+        check(
+            "MCP echo 信任后试跑成功",
+            r.status_code == 200 and body.get("ok") is True and "echo: 你好" in str(echo_env.get("data", {}).get("content", "")),
+            f"{r.status_code} {str(body)[:200]}",
+        )
+        r = client.post("/api/tools/mcp_demo_add/run", json={"args": {"a": 2, "b": 3}})
+        try:
+            body = r.json()
+            add_env = json.loads(body.get("output") or "{}")
+        except Exception:
+            body, add_env = {}, {}
+        check(
+            "MCP add 试跑结果正确",
+            r.status_code == 200 and body.get("ok") is True and add_env.get("data", {}).get("content", "").strip() == "5",
+            f"{r.status_code} {str(body)[:200]}",
+        )
+        r = client.patch(f"/api/mcp/servers/{mcp_id}", json={"enabled": False})
+        check("MCP 停用", r.status_code == 200 and r.json().get("enabled") is False and r.json().get("status") == "stopped", r.text[:160])
+        tools_list = client.get("/api/tools").json()
+        check("MCP 停用后工具下线", all(t["name"] not in mcp_names for t in tools_list))
+        client.patch(f"/api/mcp/servers/{mcp_id}", json={"enabled": True, "trusted": True})
+        tools_list = client.get("/api/tools").json()
+        check("MCP 重新启用后工具回归", all(any(t["name"] == n for t in tools_list) for n in mcp_names))
+        r = client.delete(f"/api/mcp/servers/{mcp_id}")
+        check("MCP 删除", r.status_code == 200 and client.get("/api/mcp/servers").json() == [], f"{r.status_code}")
+        tools_list = client.get("/api/tools").json()
+        check("MCP 删除后工具下线", all(t["name"] not in mcp_names for t in tools_list))
+
         # ---------------- 删除会话清理 ----------------
         r = client.post("/api/sessions", json={"title": "待删除"})
         dsid = r.json()["id"]

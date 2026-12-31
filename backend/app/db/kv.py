@@ -23,6 +23,13 @@ async def kv_set(db: AsyncSession, key: str, value: str) -> None:
     await db.commit()
 
 
+async def kv_del(db: AsyncSession, key: str) -> None:
+    row = await db.get(AppSetting, key)
+    if row is not None:
+        await db.delete(row)
+        await db.commit()
+
+
 async def kv_items(db: AsyncSession, prefix: str) -> dict[str, Any]:
     rows = (
         await db.execute(select(AppSetting).where(AppSetting.key.startswith(prefix)))

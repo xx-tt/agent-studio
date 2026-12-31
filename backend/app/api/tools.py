@@ -42,9 +42,11 @@ async def blocked_reason(name: str, db: AsyncSession | None) -> str | None:
 
 
 async def enabled_tool_names(db: AsyncSession) -> list[str]:
+    from app.core.mcp import sync_mcp_tools
     from app.core.skills import sync_skill_tools
 
     await sync_skill_tools(db)
+    await sync_mcp_tools(db)
     stored = await kv_items(db, PREFIX)
     names: list[str] = []
     for spec in all_specs():
@@ -58,9 +60,11 @@ async def enabled_tool_names(db: AsyncSession) -> list[str]:
 
 @router.get("")
 async def list_tools(db: AsyncSession = Depends(get_db)) -> list[dict]:
+    from app.core.mcp import sync_mcp_tools
     from app.core.skills import sync_skill_tools
 
     await sync_skill_tools(db)
+    await sync_mcp_tools(db)
     stored = await kv_items(db, PREFIX)
     out: list[dict] = []
     for spec in all_specs():
@@ -83,9 +87,11 @@ async def toggle_tool(name: str, body: ToolToggle, db: AsyncSession = Depends(ge
 @router.post("/{name}/run")
 async def run_tool(name: str, body: ToolRunIn, db: AsyncSession = Depends(get_db)) -> dict:
     """直接试跑一个工具（不经过大模型），用于排查和验证；不会执行需要用户确认的操作。"""
+    from app.core.mcp import sync_mcp_tools
     from app.core.skills import sync_skill_tools
 
     await sync_skill_tools(db)
+    await sync_mcp_tools(db)
     spec = get_spec(name)
     if spec is None:
         raise HTTPException(404, "工具不存在")
