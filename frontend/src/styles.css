@@ -4017,6 +4017,15 @@ textarea.approval-input {
   border-top: 1px dashed var(--border);
 }
 
+.kb-embed-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-top: 8px;
+  flex-wrap: wrap;
+}
+
 /* 工作流页 */
 .wf-card {
   display: flex;

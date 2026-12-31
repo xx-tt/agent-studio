@@ -391,12 +391,60 @@ def main() -> int:
             r.text[:240],
         )
 
-        # ---------------- 知识库 ----------------
+        # ---------------- 知识库（混合检索：BM25 + 向量 RRF 融合） ----------------
         r = client.post("/api/kb/documents/upload", files={"file": ("年假制度.txt", "年假政策：工作满一年可享受 5 天年假。".encode("utf-8"), "text/plain")})
         check("上传知识库文档", r.status_code == 201 and r.json()["chunk_count"] >= 1, r.text[:200])
         doc_id = r.json()["id"]
         r = client.post("/api/kb/search", json={"query": "年假", "top_k": 3})
-        check("知识库检索命中", r.status_code == 200 and r.json()["count"] >= 1, r.text[:200])
+        body = r.json() if r.status_code == 200 else {}
+        check(
+            "未配置向量模型时退化为关键词检索",
+            r.status_code == 200 and body.get("count") >= 1 and (body.get("retrieval") or {}).get("mode") == "bm25",
+            r.text[:200],
+        )
+        st = client.get("/api/kb/embeddings/status").json()
+        check("向量状态：未配置且覆盖为 0", st.get("configured") is False and st.get("covered") == 0 and st.get("total") >= 1, str(st)[:160])
+        emb_cfg = client.post("/api/model-configs", json={
+            "name": "向量模型", "base_url": f"http://127.0.0.1:{mock_port}/v1", "api_key": "sk-embed-123456",
+            "model": "mock-embed", "kind": "embedding", "is_default": False,
+        })
+        check("创建向量模型配置", emb_cfg.status_code == 201 and emb_cfg.json().get("kind") == "embedding", emb_cfg.text[:160])
+        emb_id = emb_cfg.json()["id"]
+        r = client.post("/api/kb/embeddings/rebuild")
+        check("重建向量索引成功", r.status_code == 200 and r.json().get("embedded") == r.json().get("total") and r.json().get("total") >= 1, r.text[:200])
+        st = client.get("/api/kb/embeddings/status").json()
+        check("向量覆盖度补齐", st.get("configured") is True and st.get("covered") == st.get("total"), str(st)[:160])
+        r = client.post("/api/kb/search", json={"query": "年假", "top_k": 3})
+        body = r.json() if r.status_code == 200 else {}
+        vec_meta = (body.get("retrieval") or {}).get("vector") or {}
+        check(
+            "混合检索模式生效",
+            r.status_code == 200 and body.get("count") >= 1 and (body.get("retrieval") or {}).get("mode") == "hybrid" and vec_meta.get("available") is True,
+            r.text[:260],
+        )
+        r = client.post("/api/tools/kb_search/run", json={"args": {"query": "年假"}})
+        try:
+            run_body = r.json()
+            kb_env = json.loads(run_body.get("output") or "{}")
+        except Exception:
+            run_body, kb_env = {}, {}
+        check(
+            "kb_search 工具返回混合检索标注",
+            r.status_code == 200 and run_body.get("ok") is True and "混合检索" in str(kb_env.get("summary", "")),
+            f"{r.status_code} {str(run_body)[:200]}",
+        )
+        # embedding 端点失效 → 检索自动降级 BM25 并标注
+        dead_port = free_port()
+        client.put(f"/api/model-configs/{emb_id}", json={"base_url": f"http://127.0.0.1:{dead_port}/v1"})
+        r = client.post("/api/kb/search", json={"query": "年假", "top_k": 3})
+        body = r.json() if r.status_code == 200 else {}
+        check(
+            "embedding 失败自动降级 BM25",
+            r.status_code == 200 and body.get("count") >= 1 and (body.get("retrieval") or {}).get("mode") == "bm25" and "不可用" in str((body.get("retrieval") or {}).get("note", "")),
+            r.text[:260],
+        )
+        client.put(f"/api/model-configs/{emb_id}", json={"base_url": f"http://127.0.0.1:{mock_port}/v1"})
+        client.delete(f"/api/model-configs/{emb_id}")
         doc = client.post("/api/kb/documents/from-workspace", json={"path": "../secret.txt"})
         check("知识库 from-workspace 拒绝越界", doc.status_code in (403, 404), str(doc.status_code))
         check("删除知识库文档", client.delete(f"/api/kb/documents/{doc_id}").status_code == 204)

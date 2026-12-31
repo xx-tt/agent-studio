@@ -3,7 +3,7 @@ from __future__ import annotations
 import uuid
 from datetime import datetime, timezone
 
-from sqlalchemy import Boolean, DateTime, ForeignKey, Integer, String, Text
+from sqlalchemy import Boolean, DateTime, ForeignKey, Integer, LargeBinary, String, Text
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.db.base import Base
@@ -252,6 +252,8 @@ class KbChunk(Base):
     doc_id: Mapped[str] = mapped_column(String(32), index=True)
     idx: Mapped[int] = mapped_column(Integer, default=0)
     text: Mapped[str] = mapped_column(Text, default="")
+    # 向量（float32 序列化字节；None 表示尚未嵌入，纯 BM25 检索）
+    embedding: Mapped[bytes | None] = mapped_column(LargeBinary, nullable=True)
 
 
 class ToolArchive(Base):

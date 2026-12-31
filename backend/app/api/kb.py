@@ -88,7 +88,7 @@ class SearchIn(BaseModel):
 
 @router.post("/search")
 async def search(body: SearchIn) -> dict:
-    hits = await kb.search(body.query, body.top_k)
+    res = await kb.search_hybrid(body.query, body.top_k)
     results = [
         {
             "n": i,
@@ -98,6 +98,24 @@ async def search(body: SearchIn) -> dict:
             "text": h["text"],
             "score": h["score"],
         }
-        for i, h in enumerate(hits, 1)
+        for i, h in enumerate(res["hits"], 1)
     ]
-    return {"query": body.query, "results": results, "count": len(results)}
+    return {
+        "query": body.query,
+        "results": results,
+        "count": len(results),
+        "retrieval": res.get("retrieval", {}),
+    }
+
+
+@router.get("/embeddings/status")
+async def embeddings_status() -> dict:
+    return await kb.embeddings_status()
+
+
+@router.post("/embeddings/rebuild")
+async def rebuild_embeddings() -> dict:
+    res = await kb.rebuild_embeddings()
+    if res.get("error"):
+        raise HTTPException(400, res["error"])
+    return res

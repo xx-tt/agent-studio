@@ -21,9 +21,14 @@ async def kb_search_run(args: KbSearchArgs) -> str:
     session_id = ctx.session_id if ctx else ""
     if await kb.count_documents() == 0:
         return ok("知识库里还没有文档，请让用户到「知识库」页面上传或从工作区添加文档", {"results": [], "count": 0})
-    hits = await kb.search(args.query, args.top_k)
+    res = await kb.search_hybrid(args.query, args.top_k)
+    hits = res["hits"]
+    retrieval = res.get("retrieval") or {}
     if not hits:
-        return ok(f"知识库检索「{args.query}」：没有命中任何片段", {"results": [], "count": 0, "query": args.query})
+        return ok(
+            f"知识库检索「{args.query}」：没有命中任何片段",
+            {"results": [], "count": 0, "query": args.query, "retrieval": retrieval},
+        )
     items = [
         {
             "n": i,
@@ -35,11 +40,18 @@ async def kb_search_run(args: KbSearchArgs) -> str:
         for i, h in enumerate(hits, 1)
     ]
     lines = [f"[{it['n']}] 来源：{it['doc']}（第 {it['chunk']} 段）\n{it['text']}" for it in items]
-    summary = f"知识库检索「{args.query}」：命中 {len(items)} 条（" + "、".join(f"{it['doc']}#{it['chunk']}" for it in items[:4]) + "）"
+    mode_label = "混合检索（关键词+向量）" if retrieval.get("mode") == "hybrid" else "关键词检索"
+    summary = f"知识库{mode_label}「{args.query}」：命中 {len(items)} 条（" + "、".join(f"{it['doc']}#{it['chunk']}" for it in items[:4]) + "）"
     await audit(session_id, "kb_search", "search", args.query, summary=summary)
     return ok(
         summary + "。回答时必须用 [编号] 标注出处。",
-        {"query": args.query, "count": len(items), "results": items, "content": "\n\n".join(lines)},
+        {
+            "query": args.query,
+            "count": len(items),
+            "results": items,
+            "content": "\n\n".join(lines),
+            "retrieval": retrieval,
+        },
     )
 
 

@@ -85,15 +85,24 @@
         </div>
       </div>
       <div class="config-meta kb-note">
-        检索使用本地 BM25 关键词打分（中文按双字切分），不调用 embedding 接口、不产生费用；
-        对话时命中的片段会拼进系统提示并强制标注来源，模型仍可能判断片段不相关而不引用。
+        检索是混合模式：BM25 关键词打分（中文按双字切分）+ 向量语义检索，两路结果用 RRF 融合排序；
+        未配置向量模型或调用失败时自动退化为纯关键词检索，知识库始终可用。对话时命中的片段会拼进系统提示并强制标注来源。
+      </div>
+      <div class="kb-embed-row">
+        <span class="config-meta">
+          向量索引：{{ embConfigured ? `已配置（${emb.model || '向量模型'}）` : '未配置向量模型（设置 → 添加模型 → 类型选「向量模型」）' }}
+          · 覆盖 {{ emb.covered }}/{{ emb.total }} 个片段
+        </span>
+        <button class="btn sm" :disabled="rebuilding || emb.total === 0" @click="rebuildEmb">
+          {{ rebuilding ? '重建中…' : '重建向量索引' }}
+        </button>
       </div>
     </div>
   </div>
 </template>
 
 <script setup>
-import { ref, reactive, onMounted } from 'vue'
+import { ref, reactive, computed, onMounted } from 'vue'
 import { api, uploadFile } from '../api/client'
 import AppIcon from '../components/AppIcon.vue'
 import CopyButton from '../components/CopyButton.vue'
@@ -111,6 +120,34 @@ const searched = ref(false)
 const hits = ref([])
 const deleting = ref(null)
 const notice = reactive({ text: '', type: 'info' })
+const emb = reactive({ configured: false, model: '', covered: 0, total: 0 })
+const rebuilding = ref(false)
+const embConfigured = computed(() => emb.configured)
+
+async function loadEmbStatus() {
+  try {
+    const res = await api.get('/kb/embeddings/status')
+    emb.configured = !!res.configured
+    emb.model = res.model || ''
+    emb.covered = res.covered || 0
+    emb.total = res.total || 0
+  } catch (e) {
+    /* 状态读取失败不阻塞页面 */
+  }
+}
+
+async function rebuildEmb() {
+  rebuilding.value = true
+  try {
+    const res = await api.post('/kb/embeddings/rebuild')
+    say(`已为 ${res.embedded}/${res.total} 个片段生成向量索引${res.model ? `（${res.model}）` : ''}`, 'success')
+  } catch (e) {
+    say(e.message || String(e), 'error')
+  } finally {
+    rebuilding.value = false
+    loadEmbStatus()
+  }
+}
 
 function say(text, type = 'info') {
   notice.text = text
@@ -153,6 +190,7 @@ async function uploadOne(file) {
     const res = await uploadFile('/kb/documents/upload', file)
     say(`已索引 ${res.name}（${res.chunk_count} 个片段）`, 'success')
     await loadDocs()
+    loadEmbStatus()
   } catch (e) {
     say(e.message || String(e), 'error')
   } finally {
@@ -184,6 +222,7 @@ async function addFromWorkspace() {
     say(`已索引 ${res.name}（${res.chunk_count} 个片段）`, 'success')
     wsPath.value = ''
     await loadDocs()
+    loadEmbStatus()
   } catch (e) {
     say(e.message || String(e), 'error')
   } finally {
@@ -199,6 +238,10 @@ async function search() {
   try {
     const res = await api.post('/kb/search', { query: q, top_k: 5 })
     hits.value = res.results || []
+    const retrieval = res.retrieval || {}
+    const modeText = retrieval.mode === 'hybrid' ? '混合检索（关键词 + 向量）' : '关键词检索'
+    const note = retrieval.note ? `；${retrieval.note}` : ''
+    say(`本次使用${modeText}${note}`, retrieval.note ? 'info' : 'success')
   } catch (e) {
     hits.value = []
     say(e.message || String(e), 'error')
@@ -227,5 +270,8 @@ async function remove(d) {
   }
 }
 
-onMounted(loadDocs)
+onMounted(() => {
+  loadDocs()
+  loadEmbStatus()
+})
 </script>

@@ -82,7 +82,7 @@ TOOL_LIMITS: dict[str, str] = {
     "task_memory": "失败：code=path_denied（artifact 路径越界）、invalid_args。",
     "plan_task": "限制：步骤 1-15 个（建议 3-8 个）；每个步骤可以是一句话，也可以是 {text, tool}（tool 填这一步计划使用的工具名，必须是当前已开启的工具）；用户拒绝后不会执行。失败：code=plan_rejected、invalid_tool（工具不存在）。",
     "update_plan": "限制：step_index 从 1 开始且必须在当前计划范围内；revise 会替换当前步骤之后的全部步骤（不要重复已完成步骤），revise 里的步骤同样支持 {text, tool}。失败：code=no_plan、invalid_step、invalid_tool。",
-    "kb_search": "限制：只能检索用户已加入本地知识库的文档；top_k 范围 1-10；没有命中时返回 ok=true 且 data.count=0。",
+    "kb_search": "限制：只能检索用户已加入本地知识库的文档；混合检索（BM25 关键词 + 向量语义，RRF 融合），未配置向量模型时自动退化为纯关键词检索（data.retrieval 里标注本次模式）；top_k 范围 1-10；没有命中时返回 ok=true 且 data.count=0。",
     "calculator": "限制：只支持上述数学函数与常量，不接受变量、赋值或代码；表达式最长 200 字符。失败：code=invalid_expression、divide_by_zero、too_long。",
     "web_search": "限制：依赖公网搜索页面解析，可能因网络或反爬失败；最多返回 10 条，摘要不足时再用 http_request 打开链接。失败：code=search_failed。",
     "http_request": "限制：只允许公网 http/https（内网/本机地址直接拒绝）；重定向超过 4 次报错；正文最长 max_chars（默认 4000）；首次访问某个域名先弹批准卡片（同一会话内同域名只问一次）。失败：code=approval_denied、invalid_url、timeout、request_failed、too_many_redirects。",

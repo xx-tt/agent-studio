@@ -42,3 +42,19 @@ async def init_db() -> None:
 
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
+        await _migrate(conn)
+
+
+async def _migrate(conn) -> None:
+    """create_all 不会给已存在的表加列，这里对旧库做轻量迁移。"""
+    from sqlalchemy import text
+
+    stmts = [
+        # v0.6.0：知识库 chunk 向量列（混合检索）
+        "ALTER TABLE kb_chunks ADD COLUMN embedding BLOB",
+    ]
+    for stmt in stmts:
+        try:
+            await conn.execute(text(stmt))
+        except Exception:  # noqa: BLE001 —— 列已存在等情形
+            pass

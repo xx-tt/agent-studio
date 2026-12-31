@@ -297,7 +297,50 @@ class H(BaseHTTPRequestHandler):
     def log_message(self, *a):
         pass
 
+    def _vec_for(self, text: str) -> list[float]:
+        """确定性伪向量：内容相同 → 向量相同；前缀相同 → 前几个维度强相关。
+        用来测试混合检索的融合链路（语义相似性是模拟的）。"""
+        import hashlib
+
+        out = []
+        for i in range(16):
+            h = hashlib.md5(f"{i}:{text[:8]}".encode("utf-8")).digest()
+            out.extend(b / 255.0 for b in h)
+        norm = sum(x * x for x in out) ** 0.5 or 1.0
+        return [round(x / norm, 6) for x in out]
+
+    def do_GET(self):
+        if self.path.rstrip("/").endswith("/models"):
+            body = {"object": "list", "data": [{"id": "mock-model", "object": "model"}]}
+            payload = json.dumps(body, ensure_ascii=False).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(payload)))
+            self.end_headers()
+            self.wfile.write(payload)
+            return
+        self.send_response(404)
+        self.end_headers()
+
     def do_POST(self):
+        if "/embeddings" in self.path:
+            n = int(self.headers.get("Content-Length", 0) or 0)
+            body = json.loads(self.rfile.read(n) or b"{}")
+            items = body.get("input") or []
+            if isinstance(items, str):
+                items = [items]
+            data = [{"object": "embedding", "index": i, "embedding": self._vec_for(str(t))} for i, t in enumerate(items)]
+            payload = json.dumps(
+                {"object": "list", "data": data, "model": body.get("model", "mock-embed"), "usage": {"prompt_tokens": 1, "total_tokens": 1}},
+                ensure_ascii=False,
+            ).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(payload)))
+            self.end_headers()
+            self.wfile.write(payload)
+            self.close_connection = True
+            return
         n = int(self.headers.get("Content-Length", 0) or 0)
         body = json.loads(self.rfile.read(n) or b"{}")
         msgs = body.get("messages") or []
