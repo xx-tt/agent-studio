@@ -17,7 +17,7 @@
         </router-link>
       </nav>
       <div class="sidebar-foot">
-        <span>v0.5.0 · 数据存本机</span>
+        <span>v0.6.0 · 数据存本机</span>
         <button class="theme-toggle" :title="theme === 'dark' ? '切到浅色' : '切到深色'" @click="toggleTheme">
           <transition name="theme-ico" mode="out-in">
             <AppIcon :key="theme" :name="theme === 'dark' ? 'sun' : 'moon'" />

@@ -33,7 +33,7 @@ class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_prefix="AGENT_", extra="ignore")
 
     app_name: str = "Agent 测试版"
-    version: str = "0.5.0"
+    version: str = "0.6.0"
 
     data_dir: Path = Field(default_factory=_default_data_dir)
     launch_token: str = ""
