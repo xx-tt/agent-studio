@@ -20,7 +20,7 @@ class ModelConfigIn(BaseModel):
     base_url: str = Field(default="https://api.deepseek.com/v1", max_length=300)
     api_key: str = ""
     model: str = Field(min_length=1, max_length=120)
-    kind: str = Field(default="chat", pattern="^(chat|embedding)$")
+    kind: str = Field(default="chat", pattern="^(chat|embedding|vision)$")
     is_default: bool = True
 
 

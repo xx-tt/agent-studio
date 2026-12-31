@@ -1,6 +1,6 @@
 {
   "name": "agent-studio-desktop",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "private": true,
   "description": "Agent 测试版 桌面壳",
   "main": "main.js",

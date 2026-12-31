@@ -15,7 +15,7 @@
       <div v-for="c in configs" :key="c.id" class="config-row">
         <div class="config-main">
           <div class="config-name">
-            {{ c.name }}<span v-if="c.is_default" class="tag">默认</span>
+            {{ c.name }}<span v-if="c.is_default" class="tag">默认</span><span v-if="c.kind && c.kind !== 'chat'" class="tag">{{ MODEL_KIND_LABELS[c.kind] || c.kind }}</span>
           </div>
           <div class="config-meta">
             {{ c.model }} · {{ c.base_url }}<br />
@@ -48,6 +48,12 @@
       </div>
       <div class="form-grid">
         <label>名称<input v-model="form.name" placeholder="DeepSeek" /></label>
+        <label>类型
+          <select v-model="form.kind">
+            <option value="chat">对话模型</option>
+            <option value="vision">视觉模型（桌面截屏用）</option>
+          </select>
+        </label>
         <label>模型名<input v-model="form.model" placeholder="deepseek-chat" /></label>
         <label class="span-2">
           Base URL
@@ -248,8 +254,12 @@ const PRESETS = [
   { label: '智谱 GLM', name: '智谱 GLM', base_url: 'https://open.bigmodel.cn/api/paas/v4', model: 'glm-4-plus' },
   { label: 'Kimi', name: 'Kimi', base_url: 'https://api.moonshot.cn/v1', model: 'moonshot-v1-8k' },
   { label: 'OpenAI', name: 'OpenAI', base_url: 'https://api.openai.com/v1', model: 'gpt-4o-mini' },
-  { label: '硅基流动', name: '硅基流动', base_url: 'https://api.siliconflow.cn/v1', model: 'deepseek-ai/DeepSeek-V3' }
+  { label: '硅基流动', name: '硅基流动', base_url: 'https://api.siliconflow.cn/v1', model: 'deepseek-ai/DeepSeek-V3' },
+  { label: 'Qwen-VL（视觉）', name: '通义千问视觉', base_url: 'https://dashscope.aliyuncs.com/compatible-mode/v1', model: 'qwen-vl-plus', kind: 'vision' },
+  { label: 'GLM-4V（视觉）', name: '智谱 GLM 视觉', base_url: 'https://open.bigmodel.cn/api/paas/v4', model: 'glm-4v-plus', kind: 'vision' }
 ]
+
+const MODEL_KIND_LABELS = { chat: '对话', embedding: '向量', vision: '视觉' }
 
 const KIND_LABELS = { preference: '偏好', fact: '事实', note: '备注' }
 
@@ -263,6 +273,7 @@ const form = reactive({
   base_url: 'https://api.deepseek.com/v1',
   api_key: '',
   model: 'deepseek-chat',
+  kind: 'chat',
   is_default: true
 })
 
@@ -331,6 +342,7 @@ function applyPreset(p) {
   form.name = p.name
   form.base_url = p.base_url
   form.model = p.model
+  form.kind = p.kind || 'chat'
 }
 
 async function load() {

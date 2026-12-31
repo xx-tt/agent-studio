@@ -141,6 +141,15 @@ def plan_for(text: str, tools_after: int):
             ("text", "写入流程结束，以上是工具返回的结果。"),
         ]
         return seq[min(tools_after, len(seq) - 1)]
+    if "桌面测试" in t:
+        seq = [
+            ("tool", "desktop_ui_tree", {}),
+            ("tool", "desktop_screenshot", {"note": "冒烟测试"}),
+            ("tool", "desktop_input", {"action": "click", "x": 500, "y": 500}),
+            ("tool", "desktop_window", {"action": "list"}),
+            ("text", "桌面测试完成：读取了窗口树、截了屏、点击被用户拒绝（符合预期）、列出了窗口。"),
+        ]
+        return seq[min(tools_after, len(seq) - 1)]
     if "计划测试" in t:
         seq = [
             ("tool", "plan_task", {"goal": "测试计划流程", "steps": ["第一步：读取 sales.xlsx", "第二步：生成一个文档"]}),

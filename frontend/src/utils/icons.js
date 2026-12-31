@@ -25,7 +25,11 @@ export const TOOL_ICONS = {
   remember: 'brain',
   recall: 'brain',
   task_memory: 'brain',
-  kb_search: 'knowledge'
+  kb_search: 'knowledge',
+  desktop_screenshot: 'desktop',
+  desktop_ui_tree: 'uiTree',
+  desktop_input: 'mouse',
+  desktop_window: 'appWindow'
 }
 
 export const ARTIFACT_ICONS = {

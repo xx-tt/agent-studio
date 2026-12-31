@@ -179,6 +179,22 @@ def build_system_prompt(
             browser_rules.append("· 注意：当前没有开启 browser_open，如果页面状态不是本轮刚打开的，先说明无法打开新页面。")
         sections.append("\n".join(browser_rules))
 
+    desktop_tools = tools & {"desktop_screenshot", "desktop_ui_tree", "desktop_input", "desktop_window"}
+    if desktop_tools:
+        desktop_rules = [
+            "【桌面操作】",
+            "· 你可以看懂并操作用户的真实桌面（不止浏览器里的网页）：desktop_screenshot 截屏并返回视觉模型描述；desktop_ui_tree 读取窗口的无障碍元素树；desktop_input 控制鼠标键盘；desktop_window 管理窗口。",
+            "· 标准流程：先 desktop_screenshot（了解画面）或 desktop_ui_tree（拿结构化元素）→ 优先按 ref 精准操作 → 动作后依据返回的 verification 或再次截屏确认真的生效了，再进行下一步。",
+            "· 坐标一律用 0-1000 归一化值（相对主屏），不要写像素；点击优先用 ref（窗口挪动也不失效），ref 过期（code=invalid_args 提示 tree_id 无效）就重新读树。",
+            "· 每一次鼠标键盘与窗口动作都会先弹批准卡片；被拒绝（code=approval_denied）就停下向用户说明，绝不能换方式绕过确认。用户没有要求时不要主动移动他们的鼠标或切换窗口。",
+            "· 同一个动作失败两次就停下来向用户说明情况；不确定元素是否存在时先读树再点，不要凭截图猜坐标连续盲点。",
+        ]
+        if "desktop_screenshot" not in desktop_tools:
+            desktop_rules.append("· 当前未开启 desktop_screenshot：只能靠元素树文本感知，无法看到画面内容。")
+        if "desktop_ui_tree" not in desktop_tools:
+            desktop_rules.append("· 当前未开启 desktop_ui_tree：只能靠截屏描述与归一化坐标，精准度较低，动作后务必截屏验证。")
+        sections.append("\n".join(desktop_rules))
+
     if tools & {"plan_task", "update_plan"}:
         sections.append(
             "【任务计划：计划 → 执行 → 反思】\n"

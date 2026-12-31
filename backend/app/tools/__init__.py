@@ -7,6 +7,7 @@ from app.tools import (  # noqa: F401
     artifact_tool,
     browser_tool,
     calculator,
+    desktop_tool,
     fs_tools,
     http_request,
     kb_tool,

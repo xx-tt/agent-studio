@@ -63,6 +63,7 @@ const CATEGORY_LABELS = [
   { key: 'dev', label: '开发与命令' },
   { key: 'search', label: '搜索' },
   { key: 'net', label: '网络与浏览器' },
+  { key: 'desktop', label: '桌面操作' },
   { key: 'compute', label: '计算' },
   { key: 'agent', label: '记忆、计划与产物' }
 ]

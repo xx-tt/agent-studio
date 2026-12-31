@@ -58,6 +58,7 @@ WRITE_TOOLS = {
     "browser_type",
     "browser_screenshot",
     "browser_extract",
+    "desktop_input",
 }
 
 # 每个工具的「限制条件 + 失败时返回什么」——集中维护，和 description 一起交给模型。
@@ -86,6 +87,10 @@ TOOL_LIMITS: dict[str, str] = {
     "web_search": "限制：依赖公网搜索页面解析，可能因网络或反爬失败；最多返回 10 条，摘要不足时再用 http_request 打开链接。失败：code=search_failed。",
     "http_request": "限制：只允许公网 http/https（内网/本机地址直接拒绝）；重定向超过 4 次报错；正文最长 max_chars（默认 4000）；首次访问某个域名先弹批准卡片（同一会话内同域名只问一次）。失败：code=approval_denied、invalid_url、timeout、request_failed、too_many_redirects。",
     "python_exec": "限制：默认超时 20 秒；只做计算与分析，不要用它绕过批准改写工作区文件（检测到写文件/删文件的代码会先弹批准卡片）；stdout 超 6000 字符截断并置 truncated=true。失败：code=python_unavailable、timeout、runtime_error（exit_code 非 0，stderr 里有回溯）、approval_denied、spawn_failed。",
+    "desktop_screenshot": "限制：仅 Windows；截屏保存到工作区 .agent/screenshots/，首次保存会弹批准卡片（低风险、可在会话内记住）；有视觉模型配置时自动返回画面描述，没有时用 desktop_ui_tree 文本感知。失败：code=deps_missing（未安装依赖）、no_session、screen_unavailable、approval_denied。",
+    "desktop_ui_tree": "限制：仅 Windows；app 参数填窗口标题或进程名关键字，留空返回窗口清单；最多 300 个元素，超出按广度优先截断；自绘界面（游戏/远程桌面）可能读不到元素（code=tree_empty），改用截屏+坐标。返回的 ref 只在对应 tree_id 下有效，过期需重新读取。失败：code=deps_missing、window_not_found、tree_empty、no_session。",
+    "desktop_input": "限制：仅 Windows；每次执行前弹批准卡片（高风险，不提供记住）；点击优先用 desktop_ui_tree 的 ref 定位（需带对应 tree_id），坐标一律 0-1000 归一化（主屏）；type 支持中文（剪贴板粘贴，输入后恢复原剪贴板）；key 只接受 pyautogui 键名（组合键用 + 连接）；鼠标甩到屏幕左上角会触发紧急制动中止。失败：code=invalid_args、approval_denied、action_failed、deps_missing、no_session。",
+    "desktop_window": "限制：仅 Windows；list 只读免审批，激活/最小化/最大化弹低风险卡片（可会话内记住），close 弹高风险卡片；按窗口标题或进程名关键字定位。失败：code=window_not_found、window_failed、deps_missing、no_session。",
 }
 
 RETURN_CONTRACT = (

@@ -7,7 +7,6 @@ from typing import Any
 
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, SystemMessage, ToolMessage
 from langgraph.graph import END, START, MessagesState, StateGraph
-from langgraph.prebuilt import tools_condition
 
 from app.agent.prompts import build_system_prompt, detect_vendor
 from app.core import governance
@@ -223,6 +222,16 @@ def _prune_turn_messages(messages: list[BaseMessage], cap_chars: int) -> list[Ba
     return out
 
 
+def _route_after_agent(state: MessagesState) -> str:
+    """agent 节点后的路由：有工具调用就进 tools 节点，否则结束。
+
+    自实现路由（内联原 langgraph.prebuilt.tools_condition 的逻辑），
+    摆脱对 prebuilt 弃用接口的依赖，行为与之前完全一致。
+    """
+    last = state["messages"][-1] if state["messages"] else None
+    return "tools" if getattr(last, "tool_calls", None) else END
+
+
 def build_agent_graph(target: ChatTarget, tool_names: list[str]):
     """agent ↔ tools 的 ReAct 图：模型决定调用工具 → 执行工具 → 回模型继续。
 
@@ -296,7 +305,7 @@ def build_agent_graph(target: ChatTarget, tool_names: list[str]):
     graph.add_node("agent", call_model)
     graph.add_node("tools", call_tools)
     graph.add_edge(START, "agent")
-    graph.add_conditional_edges("agent", tools_condition)
+    graph.add_conditional_edges("agent", _route_after_agent)
     graph.add_edge("tools", "agent")
     return graph.compile()
 

@@ -407,6 +407,68 @@ def main() -> int:
         r = client.put("/api/shell-config", json={"enabled": False, "allowlist": ["git", "python"]})
         check("shell 白名单保存", r.status_code == 200)
 
+        # ---------------- 桌面工具（真实桌面会话；点击动作用审批拒绝验证，不会真的点击） ----------------
+        tools_list = client.get("/api/tools").json()
+        desktop_names = ("desktop_screenshot", "desktop_ui_tree", "desktop_input", "desktop_window")
+        check(
+            "桌面工具已注册",
+            all(any(t["name"] == n for t in tools_list) for n in desktop_names),
+            str([t["name"] for t in tools_list][-8:]),
+        )
+        check("桌面工具默认关闭", all(not t["enabled"] for t in tools_list if t["name"] in desktop_names))
+        toggled_ok = all(
+            client.patch(f"/api/tools/{n}", json={"enabled": True}).status_code == 200 for n in desktop_names
+        )
+        check("桌面工具开关打开", toggled_ok)
+        r = client.post("/api/tools/desktop_screenshot/run", json={})
+        try:
+            body = r.json()
+        except Exception:
+            body = {}
+        try:
+            run_env = json.loads(body.get("output") or "{}")
+        except Exception:
+            run_env = {}
+        check("截屏试跑无会话返回 no_session", r.status_code == 200 and body.get("ok") is False and run_env.get("code") == "no_session", f"{r.status_code} {str(body)[:160]}")
+
+        def _env(p):
+            try:
+                return json.loads(p.get("output") or "{}")
+            except Exception:
+                return {}
+
+        def on_desktop(ev, payload):
+            if ev != "approval":
+                return
+            ap_id = payload.get("id")
+            kind = payload.get("kind")
+            if not ap_id:
+                return
+            decision = "approve" if kind in ("desktop_screenshot", "desktop_window") else "reject"
+            with httpx.Client(base_url=base, timeout=30) as c2:
+                c2.post(f"/api/approvals/{ap_id}", json={"decision": decision})
+
+        code, events = stream_chat(client, sid, "桌面测试", on_event=on_desktop)
+        dk = [e for e, _ in events]
+        check("桌面对话流完成", code == 200 and "done" in dk, str(dk[-8:]))
+        d_results = [p for e, p in events if e == "tool_result"]
+        d_names = [p.get("name") for p in d_results]
+        check("桌面四工具依次调用", all(n in d_names for n in desktop_names), str(d_names))
+        tree_env = _env(next((p for p in d_results if p.get("name") == "desktop_ui_tree"), {}))
+        check("窗口树读取成功（返回窗口清单或元素）", tree_env.get("ok") is True, str(tree_env)[:220])
+        shot_env = _env(next((p for p in d_results if p.get("name") == "desktop_screenshot"), {}))
+        check("截屏成功且无视觉模型时降级", shot_env.get("ok") is True and shot_env.get("data", {}).get("vision", {}).get("available") is False, str(shot_env)[:240])
+        shot_dir = data_dir / "workspace" / ".agent" / "screenshots"
+        check("截图文件落盘到工作区", any(shot_dir.glob("desktop-*.png")), str(shot_dir))
+        inp_env = _env(next((p for p in d_results if p.get("name") == "desktop_input"), {}))
+        check("桌面点击被审批拒绝", inp_env.get("ok") is False and inp_env.get("code") == "approval_denied", str(inp_env)[:220])
+        win_env = _env(next((p for p in d_results if p.get("name") == "desktop_window"), {}))
+        check("窗口列表成功", win_env.get("ok") is True and isinstance(win_env.get("data", {}).get("windows"), list), str(win_env)[:180])
+        audit_d = client.get("/api/audit?tool=desktop_screenshot").json()
+        check("桌面截屏写审计", any(a.get("tool") == "desktop_screenshot" for a in audit_d), str(audit_d)[:160])
+        for n in desktop_names:
+            client.patch(f"/api/tools/{n}", json={"enabled": False})
+
         # ---------------- 删除会话清理 ----------------
         r = client.post("/api/sessions", json={"title": "待删除"})
         dsid = r.json()["id"]
