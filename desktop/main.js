@@ -130,7 +130,7 @@ function resolveBackendCommand(port) {
   return { cmd, args: ['server.py', '--port', String(port)], cwd: backendDir }
 }
 
-// 便携根目录：打包版是 exe 所在目录；开发/便携版是 desktop 的上一级（如 D:\AgentTest）
+// 便携根目录：打包版是 exe 所在目录；开发/便携版是 desktop 的上一级（安装目录）
 function resolveRootDir() {
   if (app.isPackaged) return path.dirname(app.getPath('exe'))
   return path.join(app.getAppPath(), '..')
