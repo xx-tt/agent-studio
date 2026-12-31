@@ -1,0 +1,25 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64"><!-- A 落日回环 -->
+<defs>
+  <linearGradient id="a-bg" x1="0" y1="0" x2="1" y2="1">
+    <stop offset="0" stop-color="#ffbe4d"/><stop offset="0.48" stop-color="#ff6f3c"/><stop offset="1" stop-color="#d92e6e"/>
+  </linearGradient>
+  <radialGradient id="a-glow" cx="0.5" cy="0.2" r="0.95">
+    <stop offset="0" stop-color="#fff6d8" stop-opacity="0.45"/><stop offset="0.55" stop-color="#fff6d8" stop-opacity="0"/>
+  </radialGradient>
+  <radialGradient id="a-shade" cx="0.5" cy="1.05" r="0.85">
+    <stop offset="0" stop-color="#6d1238" stop-opacity="0.30"/><stop offset="0.6" stop-color="#6d1238" stop-opacity="0"/>
+  </radialGradient>
+  <linearGradient id="a-fg" x1="0.15" y1="0" x2="0.85" y2="1">
+    <stop offset="0" stop-color="#ffffff"/><stop offset="1" stop-color="#ffe3c6"/>
+  </linearGradient>
+  <filter id="ds" x="-25%" y="-25%" width="150%" height="150%"><feDropShadow dx="0" dy="1.1" stdDeviation="1.2" flood-color="#2a0d1e" flood-opacity="0.30"/></filter>
+</defs>
+<rect x="2" y="2" width="60" height="60" rx="15.8" fill="url(#a-bg)"/>
+<rect x="2" y="2" width="60" height="60" rx="15.8" fill="url(#a-glow)"/>
+<rect x="2" y="2" width="60" height="60" rx="15.8" fill="url(#a-shade)"/>
+<g filter="url(#ds)">
+  <circle cx="32" cy="32" r="4.8" fill="#ffffff" opacity="0.16"/>
+  <circle cx="32" cy="32" r="2.1" fill="#ffffff"/>
+  <path d="M32.00 16.60 A15.4 15.4 0 0 1 46.28 26.23" fill="none" stroke="url(#a-fg)" stroke-width="4.4" stroke-linecap="round"/><path d="M50.32 23.95 L49.05 33.09 L41.79 27.40 Z" fill="url(#a-fg)" stroke="url(#a-fg)" stroke-width="2.6" stroke-linejoin="round"/><path d="M45.34 39.70 A15.4 15.4 0 0 1 29.86 47.25" fill="none" stroke="url(#a-fg)" stroke-width="4.4" stroke-linecap="round"/><path d="M29.81 51.89 L22.53 46.22 L31.09 42.78 Z" fill="url(#a-fg)" stroke="url(#a-fg)" stroke-width="2.6" stroke-linejoin="round"/><path d="M18.66 39.70 A15.4 15.4 0 0 1 19.86 22.52" fill="none" stroke="url(#a-fg)" stroke-width="4.4" stroke-linecap="round"/><path d="M15.87 20.16 L24.42 16.69 L23.12 25.82 Z" fill="url(#a-fg)" stroke="url(#a-fg)" stroke-width="2.6" stroke-linejoin="round"/>
+</g>
+</svg>

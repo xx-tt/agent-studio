@@ -1,0 +1,20 @@
+from __future__ import annotations
+
+from app.tools import base  # noqa: F401
+
+# 导入即注册内置工具
+from app.tools import (  # noqa: F401
+    artifact_tool,
+    browser_tool,
+    calculator,
+    fs_tools,
+    http_request,
+    kb_tool,
+    memory_tools,
+    plan_tools,
+    python_exec,
+    shell_tool,
+    web_search,
+)
+
+__all__ = ["base"]

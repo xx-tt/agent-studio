@@ -1,0 +1,17 @@
+﻿Agent 测试版 - 便携版 v0.4.0
+
+运行要求（Windows 10/11 64 位）：
+  - Python 3.10 - 3.13（安装时勾选 Add python.exe to PATH）
+  - Node.js 18+（含 npm）
+  - 首次安装需要联网：Python 依赖约 300 MB + Electron 约 270 MB，视网速几分钟到十几分钟
+
+安装步骤：
+  1. 把压缩包解压到任意目录（电脑有 D 盘时会装到 D:\AgentTest，没有 D 盘就在解压目录就地安装）
+  2. 双击「一键安装.bat」：自动补齐依赖、创建桌面 / 开始菜单快捷方式并启动（加 --no-start 只安装不启动）
+  3. 启动后到「设置」里选供应商并填 API Key（默认 DeepSeek 预设），即可开始对话
+  4. 所有数据、下载与产物都保存在安装目录内（data / downloads / electron-data / releases）
+
+说明：
+  - 压缩包不含模型 API Key、对话记录与工作区文件，首次启动是全新空白状态
+  - 浏览器工具用系统自带的 Microsoft Edge，无需额外下载浏览器内核
+  卸载：删除安装目录，再删掉桌面 / 开始菜单里的「Agent 测试版」快捷方式
