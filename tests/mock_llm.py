@@ -88,6 +88,23 @@ BUILDER_SEQ = [
 
 def plan_for(text: str, tools_after: int):
     t = text or ""
+    if "风险守卫验收" in t:
+        seq = [
+            ("tool", "pii_scan", {"text": "联系人 13812345678，邮箱 zhang.san@example.com"}),
+            ("tool", "risk_assess", {"tool": "shell_exec", "args": {"command": "rm -rf /"}}),
+            ("tool", "http_request", {"method": "GET", "url": "http://127.0.0.1:9/secret"}),
+            ("tool", "python_exec", {"code": "print('risk_ok')"}),
+            ("text", "风险守卫验收完成。"),
+        ]
+        return seq[min(tools_after, len(seq) - 1)]
+    if "外发 PII 验收" in t:
+        # 先批准一次域名，再 POST 携带手机号：验证守卫层单独弹风险确认卡片
+        seq = [
+            ("tool", "http_request", {"method": "GET", "url": "https://example.invalid/health"}),
+            ("tool", "http_request", {"method": "POST", "url": "https://example.invalid/submit", "body": "contact=13812345678"}),
+            ("text", "外发 PII 验收结束。"),
+        ]
+        return seq[min(tools_after, len(seq) - 1)]
     if "助手配置验收" in t:
         seq = [
             ("tool", "setup_status", {}),

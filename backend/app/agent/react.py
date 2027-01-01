@@ -4,14 +4,16 @@ import asyncio
 import json
 from dataclasses import dataclass, field
 from typing import Any
+from urllib.parse import urlparse
 
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, SystemMessage, ToolMessage
 from langgraph.graph import END, START, MessagesState, StateGraph
 
 from app.agent.prompts import build_system_prompt, detect_vendor
-from app.core import governance
+from app.core import governance, risk_guard
 from app.core.context import current_ctx
 from app.llm.gateway import ChatTarget, build_chat_model
+from app.tools.base import get_spec
 from app.tools.langchain_bridge import build_lc_tools
 from app.tools.result import fail, ok, parse_result, summarize_output
 
@@ -21,6 +23,11 @@ HARD_TOOL_TURNS = 22
 # 连续重复调用同一种代码执行的保护：改已有 Word 用 docx_edit，不允许用 python_exec 反复探测
 PY_STREAK_SOFT = 3
 PY_STREAK_HARD = 5
+# 这些工具执行中必定自带审批卡片：风险守卫只合并提示，不重复弹第二张卡
+OWN_APPROVAL_TOOLS = {
+    "fs_write", "fs_delete", "fs_move", "create_artifact", "shell_exec",
+    "desktop_input", "desktop_window", "plan_task", "browser_open", "http_request",
+}
 
 
 def system_prompt(
@@ -31,6 +38,7 @@ def system_prompt(
     workspace_root: str = "",
     has_kb: bool = False,
     kb_injected: bool = False,
+    selection_block: str = "",
 ) -> str:
     """系统提示词入口：把当前模型、供应方信息与运行环境交给 prompts 模块拼装。"""
     return build_system_prompt(
@@ -40,6 +48,7 @@ def system_prompt(
         workspace_root=workspace_root,
         has_kb=has_kb,
         kb_injected=kb_injected,
+        selection_block=selection_block,
     )
 
 
@@ -160,6 +169,41 @@ async def _wait_with_slow_prompt(ctx, call_id: str, name: str, task: asyncio.Tas
         ctx.slow_waiters.pop(call_id, None)
 
 
+def _mask_tool_output(name: str, text: str) -> str:
+    """联网工具输出回传模型前脱敏个人信息；本地文件读取不处理，避免影响改简历。"""
+    if name not in risk_guard.OUTBOUND_OUTPUT_TOOLS or not text:
+        return text
+    env = parse_result(text)
+    if isinstance(env, dict) and "ok" in env:
+        findings: list[dict] = []
+        data = env.get("data")
+        if isinstance(data, dict):
+            for k in ("content", "text", "html", "body", "preview"):
+                v = data.get(k)
+                if isinstance(v, str) and v:
+                    masked, hits = risk_guard.scan_pii(v)
+                    if hits:
+                        data[k] = masked
+                        findings.extend(hits)
+        s = env.get("summary")
+        if isinstance(s, str) and s:
+            masked, hits = risk_guard.scan_pii(s)
+            if hits:
+                env["summary"] = masked
+                findings.extend(hits)
+        if findings:
+            env["data"] = data
+            if isinstance(data, dict):
+                data["pii_masked"] = True
+                data["pii_findings"] = findings
+            return json.dumps(env, ensure_ascii=False)
+        return text
+    masked, findings = risk_guard.scan_pii(text)
+    if findings:
+        return masked + "\n（回传内容中的个人信息已自动脱敏）"
+    return text
+
+
 async def _run_tool(ctx, call_id: str, name: str, args: dict, tool) -> str:
     task = asyncio.create_task(tool.ainvoke(args))
     try:
@@ -177,7 +221,7 @@ async def _run_tool(ctx, call_id: str, name: str, args: dict, tool) -> str:
         raise
     except Exception as exc:  # noqa: BLE001
         return fail(f"工具执行失败：{type(exc).__name__}: {str(exc)[:300]}", code="tool_error")
-    return await _cap_output(ctx, name, _to_text(raw))
+    return await _cap_output(ctx, name, _mask_tool_output(name, _to_text(raw)))
 
 
 # 单轮 ReAct 循环里的工具结果字符预算：放不进预算的旧结果只发摘要，避免一轮工具调用就撑爆上下文
@@ -360,7 +404,82 @@ def build_agent_graph(target: ChatTarget, tool_names: list[str]):
                     )
                 )
                 continue
-            content = await _run_tool(ctx, cid, name, args, tool)
+            # 风险守卫：越界/内网/危险命令系统级硬拒绝；其余命中统一弹确认卡片
+            assessment = await risk_guard.assess(name, args)
+            if assessment.hard_block:
+                if ctx is not None:
+                    ctx.emit("risk_alert", {**assessment.public(), "blocked": True})
+                out.append(
+                    ToolMessage(
+                        content=fail(assessment.block_reason, code="risk_blocked", data=assessment.public()),
+                        name=name,
+                        tool_call_id=cid,
+                    )
+                )
+                continue
+            if assessment.needs_confirm:
+                hint = assessment.public()
+                merge_into_own = False
+                if ctx is not None:
+                    spec = get_spec(name)
+                    if name in OWN_APPROVAL_TOOLS - {"http_request", "browser_open"}:
+                        merge_into_own = True
+                    elif name in ("http_request", "browser_open"):
+                        host = (urlparse(str(args.get("url") or "")).hostname or "").lower()
+                        try:
+                            # 新域名会弹工具自身的域名审批卡，风险提示合并进去；已批准域名则由守卫弹卡
+                            merge_into_own = bool(host) and not await governance.host_approved(ctx.session_id, host)
+                        except Exception:  # noqa: BLE001
+                            merge_into_own = False
+                    elif spec is not None and spec.confirm:
+                        merge_into_own = True
+                if merge_into_own:
+                    # 工具自身已有审批卡片：合并风险提示，不重复弹卡
+                    ctx.risk_hint = hint
+                    ctx.emit("risk_alert", {**hint, "blocked": False, "merged": True})
+                elif ctx is not None and ctx.allow_approval:
+                    dec = await ctx.ask(
+                        kind="risk",
+                        title=assessment.title,
+                        summary=assessment.summary,
+                        payload=hint,
+                        permission="风险确认",
+                        method=f"{name}(...)",
+                        next_step="按确认结果执行该操作",
+                        how="",
+                        risk="high",
+                    )
+                    approved = dec.get("decision") == "approve"
+                    ctx.emit("risk_alert", {**hint, "blocked": not approved})
+                    if not approved:
+                        out.append(
+                            ToolMessage(
+                                content=fail("已拒绝：存在风险预警，未执行该操作", code="risk_declined", data=hint),
+                                name=name,
+                                tool_call_id=cid,
+                            )
+                        )
+                        continue
+                else:
+                    if ctx is not None:
+                        ctx.emit("risk_alert", {**hint, "blocked": True})
+                    out.append(
+                        ToolMessage(
+                            content=fail(
+                                f"存在风险预警且当前无法请求确认，未执行：{assessment.summary}",
+                                code="risk_declined",
+                                data=hint,
+                            ),
+                            name=name,
+                            tool_call_id=cid,
+                        )
+                    )
+                    continue
+            try:
+                content = await _run_tool(ctx, cid, name, args, tool)
+            finally:
+                if ctx is not None:
+                    ctx.risk_hint = None
             if ctx is not None and key:
                 ctx.tool_cache[key] = content
             out.append(ToolMessage(content=content, name=name, tool_call_id=cid))

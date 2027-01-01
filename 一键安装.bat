@@ -1,7 +1,7 @@
 @echo off
 chcp 65001 >nul
 setlocal
-title Agent 测试版 安装
+title Agent 测试版 安装 / 升级
 
 set "ROOT=%~dp0"
 if "%ROOT:~-1%"=="\" set "ROOT=%ROOT:~0,-1%"

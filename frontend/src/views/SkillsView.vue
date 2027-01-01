@@ -8,6 +8,10 @@
         <code>skill_&lt;slug&gt;</code>，Agent 在对话和工作流里都能直接调用。在对话里点「存为工作流」，
         构建器会按需复用已有技能或起草新技能。
       </p>
+      <p class="page-sub skill-call-note">
+        调用方式：<b>提示词技能不会按聊天内容自动触发</b>，需在工作流步骤里引用，或由「AI 构建工作流」按场景选用；
+        可执行技能注册为工具后可由 Agent 自动调用。下方每条标注了「用途」与「何时调用」。
+      </p>
     </header>
 
     <div v-if="notice.text" class="notice" :class="notice.type">{{ notice.text }}</div>
@@ -16,6 +20,13 @@
       <div class="browser-head">
         <h3>全部技能（{{ skills.length }}）</h3>
         <div class="browser-tools">
+          <input
+            v-if="skills.length"
+            v-model="skillQuery"
+            class="skill-search"
+            placeholder="搜索技能名 / 说明"
+            aria-label="搜索技能"
+          />
           <button class="btn sm" @click="load">刷新</button>
           <button class="btn primary sm" @click="openCreate">新建技能</button>
         </div>
@@ -24,20 +35,27 @@
       <div v-else-if="skills.length === 0" class="empty-tip">
         还没有技能。可以手动新建，或在对话里用「存为工作流 → AI 构建工作流」，让构建器按需起草技能。
       </div>
-      <div v-for="s in skills" :key="s.id" class="skill-row">
+      <div v-else-if="filteredSkills.length === 0" class="empty-tip">没有匹配「{{ skillQuery }}」的技能。</div>
+      <div v-for="s in filteredSkills" :key="s.id" class="skill-row">
         <div class="skill-main">
           <div class="config-name">
             <span class="doc-ico"><AppIcon name="brain" /></span>{{ s.name }}
             <span class="tag" :class="s.kind === 'code' ? 'skill-tag-code' : 'skill-tag-prompt'">{{ s.kind === 'code' ? '可执行' : '提示词' }}</span>
             <span v-if="!s.enabled" class="tag">已停用</span>
           </div>
-          <div class="config-meta">
-            {{ s.description || '（无说明）' }} · <span class="mono">{{ s.kind === 'code' ? s.tool : s.slug }}</span>
+          <div v-if="skillHint(s.slug)" class="skill-hints">
+            <div class="skill-hint"><span class="skill-hint-label">用途</span>{{ skillHint(s.slug).use }}</div>
+            <div class="skill-hint"><span class="skill-hint-label when">何时调用</span>{{ skillHint(s.slug).when }}</div>
           </div>
+          <div v-else class="config-meta">{{ s.description || '（无说明）' }}</div>
           <div v-if="s.param_specs && s.param_specs.length" class="wf-chips">
             <span v-for="p in s.param_specs" :key="p.name" class="tag">&#123;{{ p.name }}&#125;{{ p.default ? '=' + p.default : '' }}</span>
           </div>
-          <div v-if="s.kind === 'prompt'" class="skill-prompt">{{ s.prompt }}</div>
+          <details v-if="s.kind === 'prompt' && s.prompt" class="skill-detail">
+            <summary>查看做法详情</summary>
+            <div class="skill-detail-meta">标识 <span class="mono">{{ s.slug }}</span> · 做法原文为英文，供 Agent 执行时参考</div>
+            <div class="skill-prompt">{{ s.prompt }}</div>
+          </details>
         </div>
         <div class="skill-actions">
           <button v-if="s.kind === 'code'" class="btn sm" @click="toggleTry(s)">{{ tryOpen === s.id ? '收起试跑' : '试运行' }}</button>
@@ -106,12 +124,13 @@
 </template>
 
 <script setup>
-import { ref, reactive, onMounted, watch } from 'vue'
+import { ref, reactive, computed, onMounted, watch } from 'vue'
 import { api } from '../api/client'
 import AppIcon from '../components/AppIcon.vue'
 import AppSelect from '../components/AppSelect.vue'
 import { confirmDialog } from '../utils/confirm'
 import { uiRefresh } from '../utils/setupBus'
+import { skillHint } from '../utils/skillHints'
 
 const SKILL_KIND_OPTIONS = [
   { value: 'prompt', label: '提示词技能（步骤做法模板）' },
@@ -119,6 +138,16 @@ const SKILL_KIND_OPTIONS = [
 ]
 
 const skills = ref([])
+const skillQuery = ref('')
+const filteredSkills = computed(() => {
+  const q = skillQuery.value.trim().toLowerCase()
+  if (!q) return skills.value
+  return skills.value.filter((s) => {
+    const h = skillHint(s.slug)
+    return [s.name, s.slug, s.description, s.prompt, h && h.use, h && h.when]
+      .some((v) => String(v || '').toLowerCase().includes(q))
+  })
+})
 const loading = ref(true)
 const notice = reactive({ text: '', type: 'info' })
 let noticeTimer = null

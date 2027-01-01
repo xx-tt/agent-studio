@@ -662,8 +662,10 @@ register(
         name="fs_search",
         display_name="搜索文件",
         description=(
-            "在工作区内按关键词搜索文件名和文本内容（自动跳过二进制、依赖目录和大文件），"
-            "返回命中的文件路径、行号和该行文本。"
+            "在工作区内按关键词搜索文件名和文本内容（include_content=true 同时搜内容，false 只匹配文件名），"
+            "path 指定搜索起点目录，max_results 1-100 默认 30；自动跳过 .git / node_modules / .venv、二进制与超大文件，"
+            "单文件最多返回 3 行命中。不确定文件在哪时用它快速定位，再用 fs_read 读完整内容；"
+            "返回超过上限置 truncated=true。失败 code=path_denied / not_a_dir。"
         ),
         category="files",
         args_model=FsSearchArgs,
@@ -706,7 +708,11 @@ register(
     ToolSpec(
         name="fs_move",
         display_name="移动/重命名",
-        description="移动或重命名工作区内的文件/目录。需要用户确认，可撤销。",
+        description=(
+            "移动或重命名工作区内的文件/目录，src 与 dst 均写相对工作区根目录的路径；"
+            "若 dst 是已存在目录则移入其中。用于整理产物、改名、归档。每次执行前弹确认卡片（写前备份、可撤销），"
+            "不能移动授权根目录本身，也不能把目录移进它自己里面。失败时看 code：approval_denied / path_denied / exists / invalid_target。"
+        ),
         category="files",
         args_model=FsMoveArgs,
         handler=fs_move_run,

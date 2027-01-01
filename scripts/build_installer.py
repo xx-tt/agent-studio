@@ -10,6 +10,7 @@
 from __future__ import annotations
 
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -28,6 +29,17 @@ MIRRORS = {
     "ELECTRON_BUILDER_BINARIES_MIRROR": "https://npmmirror.com/mirrors/electron-builder-binaries/",
 }
 
+
+def read_version() -> str:
+    """版本号统一取自 backend/app/core/config.py，避免各脚本写死不一致。"""
+    cfg = BACKEND / "app" / "core" / "config.py"
+    try:
+        m = re.search(r'version://s*str//s*=//s*"([^"]+)"', cfg.read_text(encoding="utf-8"))
+        if m:
+            return m.group(1)
+    except Exception:
+        pass
+    return "0.7.0"
 
 def find_venv_python() -> Path:
     candidates = [
@@ -49,7 +61,7 @@ def run(cmd: list[str], cwd: Path, env_extra: dict[str, str] | None = None, labe
 
 
 def main() -> int:
-    version = "0.6.0"
+    version = read_version()
     venv_py = find_venv_python()
     npm = "npm.cmd" if os.name == "nt" else "npm"
     npx = "npx.cmd" if os.name == "nt" else "npx"

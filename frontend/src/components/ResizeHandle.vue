@@ -19,7 +19,7 @@
 </template>
 
 <script setup>
-import { computed, ref } from 'vue'
+import { computed, ref, onBeforeUnmount } from 'vue'
 import { clampWidth } from '../utils/layoutPrefs'
 
 const props = defineProps({
@@ -47,49 +47,80 @@ function apply(next) {
   emit('update:width', clampWidth(next, props.min, resolvedMax.value))
 }
 
+// 统一收尾：释放捕获、清掉全局状态与监听，杜绝「松手后鼠标仍被分隔条接管」
+function cleanup() {
+  if (!drag) return
+  const { pointerId, el } = drag
+  drag = null
+  active.value = false
+  document.body.classList.remove('is-resizing')
+  window.removeEventListener('pointermove', onMove, true)
+  window.removeEventListener('pointerup', onUp, true)
+  window.removeEventListener('pointercancel', onUp, true)
+  window.removeEventListener('blur', onUp)
+  document.body.removeEventListener('lostpointercapture', onLostCapture)
+  try {
+    if (el && el.hasPointerCapture && el.hasPointerCapture(pointerId)) {
+      el.releasePointerCapture(pointerId)
+    }
+  } catch (err) {
+    /* ignore */
+  }
+  emit('dragend')
+}
+
 function onDown(e) {
   if (e.button !== undefined && e.button !== 0) return
+  // 上一段拖动若因窗口失焦等异常没结束，先收尾，避免多段同时抢鼠标
+  if (drag) cleanup()
   e.preventDefault()
   active.value = true
+  // 捕获在稳定的 body 上：拖柄自身宽度为 0，布局变化时容易丢捕获
+  const el = document.body
   drag = {
     pointerId: e.pointerId,
     startX: e.clientX,
     startW: props.width,
-    el: e.currentTarget
+    el
   }
   try {
-    e.currentTarget.setPointerCapture(e.pointerId)
+    el.setPointerCapture(e.pointerId)
   } catch (err) {
     /* ignore */
   }
   document.body.classList.add('is-resizing')
   emit('dragstart')
-  window.addEventListener('pointermove', onMove)
-  window.addEventListener('pointerup', onUp)
-  window.addEventListener('pointercancel', onUp)
+  window.addEventListener('pointermove', onMove, true)
+  window.addEventListener('pointerup', onUp, true)
+  window.addEventListener('pointercancel', onUp, true)
+  window.addEventListener('blur', onUp)
+  document.body.addEventListener('lostpointercapture', onLostCapture)
 }
 
 function onMove(e) {
-  if (!drag) return
+  if (!drag || e.pointerId !== drag.pointerId) return
+  // 按键已松开但 pointerup 没送达（拖出应用窗口 / 焦点切换）：立即结束，防止抢鼠标
+  if (typeof e.buttons === 'number' && e.buttons === 0) {
+    cleanup()
+    return
+  }
   const dx = e.clientX - drag.startX
   apply(drag.startW + (props.side === 'right' ? -dx : dx))
 }
 
-function onUp() {
+function onUp(e) {
   if (!drag) return
-  try {
-    drag.el.releasePointerCapture(drag.pointerId)
-  } catch (err) {
-    /* ignore */
-  }
-  drag = null
-  active.value = false
-  document.body.classList.remove('is-resizing')
-  window.removeEventListener('pointermove', onMove)
-  window.removeEventListener('pointerup', onUp)
-  window.removeEventListener('pointercancel', onUp)
-  emit('dragend')
+  if (e && e.pointerId !== undefined && e.pointerId !== drag.pointerId) return
+  cleanup()
 }
+
+function onLostCapture(e) {
+  if (!drag) return
+  if (e && e.pointerId !== undefined && e.pointerId !== drag.pointerId) return
+  cleanup()
+}
+
+onBeforeUnmount(() => cleanup())
 
 function onKey(e) {
   if (e.key === 'ArrowRight' || e.key === 'ArrowLeft') {

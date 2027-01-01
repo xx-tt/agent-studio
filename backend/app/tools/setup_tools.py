@@ -13,7 +13,7 @@ from typing import Any
 
 from pydantic import BaseModel, Field
 
-from app.core import kb, mcp, setup as setup_core
+from app.core import mcp, setup as setup_core
 from app.core.context import current_ctx
 from app.core.workspace import get_shell_config, save_shell_config
 from app.db.session import SessionLocal
@@ -48,12 +48,6 @@ class McpIn(BaseModel):
     dir: str = Field(default="", description="文件系统或 Git 模板需要的目录绝对路径")
     db: str = Field(default="", description="SQLite 模板需要的数据库路径")
     trusted: bool = Field(default=True, description="是否标记为信任（信任后调用不再每次弹卡片）")
-
-
-class KbIn(BaseModel):
-    action: str = Field(description="操作：status / import / rebuild / search")
-    path: str = Field(default="", description="import 时的工作区相对路径")
-    query: str = Field(default="", description="search 时的查询词")
 
 
 class GuideIn(BaseModel):
@@ -213,42 +207,6 @@ async def _setup_mcp(args: McpIn) -> str:
             return fail(f"MCP 连接测试失败：{str(exc)[:200]}", code="mcp_connect_failed")
 
 
-async def _setup_kb(args: KbIn) -> str:
-    act = args.action
-    if act == "status":
-        docs = await kb.list_documents()
-        st = await kb.embeddings_status()
-        return ok(f"知识库 {len(docs)} 份文档，{st.get('total', 0)} 个片段，已向量化 {st.get('covered', 0)} 个", {"documents": len(docs), **st})
-    if act == "search":
-        if not args.query.strip():
-            return fail("请提供检索关键词", code="missing_arg")
-        hits = await kb.search(args.query.strip(), top_k=4)
-        text = "\n".join(f"[{i+1}] {h.get('doc_name') or h.get('title') or ''}: {str(h.get('text', ''))[:200]}" for i, h in enumerate(hits))
-        return ok(text or "没有命中片段", {"count": len(hits)})
-    if act == "import":
-        if not await _confirm("导入工作区文件到知识库", f"相对路径：{args.path}", "setup_kb_import", {"path": args.path}):
-            return fail("用户拒绝了该操作", code="approval_denied")
-        from app.core.workspace import load_roots, resolve_in_roots, WorkspaceError
-        from app.core.extract import extract_document
-        from app.core.config import settings as app_settings
-
-        try:
-            root, roots = await load_roots()
-            target = resolve_in_roots(args.path, roots, must_exist=True)
-        except WorkspaceError as exc:
-            return fail(str(exc), code="path_denied")
-        doc = extract_document(target, max_rows=200)
-        res = await kb.index_document(target.name, doc["text"][:600_000], source=f"workspace:{args.path}", size=target.stat().st_size)
-        return ok(f"已索引 {res['name']}（{res['chunk_count']} 个片段）", res)
-    if act == "rebuild":
-        st = await kb.embeddings_status()
-        if not st.get("configured"):
-            return fail("尚未配置向量模型，可先让我一键配置「文档问答更准确」", code="no_embedding_model")
-        if not await _confirm("重建知识库向量索引", f"为 {st.get('total', 0)} 个片段生成向量", "setup_kb_rebuild", {"total": st.get("total", 0)}):
-            return fail("用户拒绝了该操作", code="approval_denied")
-        res = await kb.rebuild_embeddings()
-        return ok(f"已重建向量索引：{res.get('embedded', 0)}/{res.get('total', 0)} 个片段", res)
-    return fail("未知操作，支持 status / import / rebuild / search", code="invalid_action")
 
 
 GUIDES = {
@@ -274,7 +232,7 @@ def register_setup_tools() -> None:
         ToolSpec(
             name="setup_status",
             display_name="查看配置状态",
-            description="读取当前模型、向量/视觉配置、知识库、工具开关、MCP 与 4 个一键场景的就绪状态。用户问「现在配好了吗」「为什么没生效」时先调用它。",
+            description="只读读取当前模型、向量/视觉配置、知识库文档与向量覆盖率、工具开关、MCP 与 4 个一键场景的就绪状态，并指出未配齐的项目。用户问「现在配好了吗」「为什么没生效」时先调用它，不要凭猜测回答。",
             category=SETUP_CATEGORY,
             args_model=EmptyIn,
             handler=_status,
@@ -314,15 +272,6 @@ def register_setup_tools() -> None:
             category=SETUP_CATEGORY,
             args_model=McpIn,
             handler=_setup_mcp,
-            default_enabled=True,
-        ),
-        ToolSpec(
-            name="setup_kb",
-            display_name="知识库操作",
-            description="查看知识库状态（status）、从工作区导入文档（import）、重建向量索引（rebuild）、检索测试（search）。",
-            category=SETUP_CATEGORY,
-            args_model=KbIn,
-            handler=_setup_kb,
             default_enabled=True,
         ),
         ToolSpec(

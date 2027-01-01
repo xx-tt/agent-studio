@@ -610,7 +610,11 @@ register(
     ToolSpec(
         name="desktop_window",
         display_name="窗口管理",
-        description="列出当前可见窗口，或对指定窗口执行激活/最小化/最大化/关闭。除 list 外都会先弹批准卡片。",
+        description=(
+            "管理 Windows 窗口：action=list 列出可见窗口（只读免审批）；activate / minimize / maximize 切换窗口状态（低风险确认卡，可会话内记住）；"
+            "close 关闭窗口（高风险确认卡）。app 填窗口标题或进程名关键字，不填时 list 返回全部窗口清单。"
+            "配合 desktop_screenshot / desktop_ui_tree 使用：先定位窗口，再读元素或截屏。仅 Windows，失败 code=window_not_found / window_failed / deps_missing。"
+        ),
         category="desktop",
         args_model=WindowArgs,
         handler=_tool_desktop_window,

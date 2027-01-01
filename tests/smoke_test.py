@@ -519,6 +519,20 @@ def main() -> int:
         check("代码技能拒绝危险写法", r.status_code == 400 and "禁止" in r.text, r.text[:160])
         r = client.post("/api/skills", json={"name": "提示词技能", "kind": "prompt", "prompt": "按 {区域} 汇总销售额并说明最高区域"})
         check("新建提示词技能", r.status_code == 201 and r.json().get("kind") == "prompt", r.text[:200])
+        r = client.post("/api/tools/load_skill/run", json={"args": {"skill": "提示词技能"}})
+        ls = r.json() if r.status_code == 200 else {}
+        check(
+            "技能按需加载返回提示词做法",
+            ls.get("ok") is True and "按 {区域} 汇总销售额" in (ls.get("output") or ""),
+            str(ls)[:200],
+        )
+        r = client.post("/api/tools/load_skill/run", json={"args": {"skill": "求和"}})
+        ls = r.json() if r.status_code == 200 else {}
+        check(
+            "技能加载识别代码技能工具名",
+            ls.get("ok") is True and "skill_sum_check" in (ls.get("output") or ""),
+            str(ls)[:200],
+        )
 
         # ---------------- 工作流构建循环（明确任务 → 思考 → 调工具 → 校验 → 修正） ----------------
         build_events: list = []
@@ -877,6 +891,57 @@ def main() -> int:
         check("删除会话", client.delete(f"/api/sessions/{dsid}").status_code == 204)
         check("删除后消息不可访问", client.get(f"/api/sessions/{dsid}/messages").status_code == 404)
         check("删除后上下文不可访问", client.get(f"/api/sessions/{dsid}/context").status_code == 404)
+
+        # ---------------- 风险守卫：危险操作 / 越权拦截 / PII 外发确认 ----------------
+        def _env(p):
+            try:
+                return json.loads(p.get("output") or "{}")
+            except Exception:  # noqa: BLE001
+                return {}
+
+        code, events = stream_chat(client, sid, "风险守卫验收")
+        r_env = [_env(p) for e, p in events if e == "tool_result"]
+        pii_r = next((x for x in r_env if isinstance(x.get("data"), dict) and "findings" in x["data"]), {})
+        check("风险守卫：pii_scan 命中并脱敏",
+              pii_r.get("ok") and pii_r["data"].get("count") == 2
+              and "138****5678" in str(pii_r["data"].get("findings", ""))
+              and "13812345678" not in str(pii_r),
+              str(pii_r)[:300])
+        check("风险守卫：risk_assess 标记危险命令",
+              any(isinstance(x.get("data"), dict) and isinstance(x["data"].get("risk"), dict)
+                  and x["data"].get("blocked") and "危险命令" in str(x.get("summary", ""))
+                  for x in r_env), str(r_env)[:300])
+        check("风险守卫：内网地址被系统级拦截",
+              any(x.get("code") == "risk_blocked" for x in r_env), str(r_env)[:300])
+        check("风险守卫：普通 Python 计算免审批",
+              any("risk_ok" in str((x.get("data") or {}).get("stdout", "")) for x in r_env), str(r_env)[:300])
+        check("风险守卫：拦截事件进入步骤条",
+              any(s.get("phase") == "risk" for s in [p for e, p in events if e == "step"]))
+
+        declined = {"n": 0}
+
+        def decline_risk(ev, payload):
+            if ev != "approval":
+                return
+            ap_id = payload.get("id")
+            if not ap_id:
+                return
+            kind = payload.get("kind")
+            decision = "reject" if kind == "risk" else "approve"
+            if kind == "risk":
+                declined["n"] += 1
+            with httpx.Client(base_url=base, timeout=30) as c2:
+                c2.post(f"/api/approvals/{ap_id}", json={"decision": decision})
+
+        code, events = stream_chat(client, sid, "外发 PII 验收", on_event=decline_risk)
+        aps = [p for e, p in events if e == "approval"]
+        out_env = [_env(p) for e, p in events if e == "tool_result"]
+        risk_aps = [p for p in aps if p.get("kind") == "risk"]
+        check("风险守卫：外发 PII 弹出风险确认卡片",
+              declined["n"] == 1 and any("个人信息" in str(p.get("summary", "")) for p in risk_aps),
+              str(risk_aps)[:300])
+        check("风险守卫：拒绝后未执行外发",
+              any(x.get("code") == "risk_declined" for x in out_env), str(out_env)[:300])
 
         # ---------------- 结论 ----------------
         failed = [r for r in RESULTS if not r[1]]

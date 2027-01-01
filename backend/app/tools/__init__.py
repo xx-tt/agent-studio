@@ -16,8 +16,10 @@ from app.tools import (  # noqa: F401
     memory_tools,
     plan_tools,
     python_exec,
+    risk_tools,
     setup_tools,
     shell_tool,
+    skill_tool,
     web_search,
 )
 

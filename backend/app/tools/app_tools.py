@@ -482,7 +482,7 @@ def register_app_tools() -> None:
         ToolSpec(
             name="setup_skill",
             display_name="搭建与管理技能",
-            description="创建提示词技能（prompt + 步骤模板）或代码技能（Python run(args)），也可列出/修改/启停技能。用户说「帮我搭一个技能」时，先问清用途或按合理默认起草，调用本工具创建，不要只给教程。",
+            description="创建提示词技能（prompt + 步骤模板）或代码技能（Python run(args)，保存后自动注册为 skill_<slug> 工具），也可列出/修改/启停技能。用户说「帮我搭一个技能」时，能写成可执行代码技能的优先写 code（真正会被 Agent 调用）；prompt 技能不会按聊天自动触发，需在工作流步骤引用或由 AI 构建工作流选用。",
             category=SETUP_CATEGORY,
             args_model=SkillIn,
             handler=_skill,

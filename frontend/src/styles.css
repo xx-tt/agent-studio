@@ -3783,6 +3783,22 @@ textarea.approval-input {
   flex-wrap: wrap;
 }
 
+.skill-search {
+  width: 200px;
+  height: 30px;
+  padding: 0 10px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface-2);
+  color: var(--text);
+  font-size: 12px;
+  outline: none;
+}
+.skill-search:focus {
+  border-color: var(--primary);
+  box-shadow: 0 0 0 3px var(--primary-soft);
+}
+
 .path-bar {
   display: flex;
   align-items: center;
@@ -7130,6 +7146,56 @@ body.is-resizing iframe {
   color: var(--text-2);
   border-color: var(--border-strong);
 }
+.skill-call-note {
+  margin-top: 6px;
+  font-size: 12.5px;
+  color: var(--text-3);
+}
+.skill-hints {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  margin-top: 2px;
+}
+.skill-hint {
+  font-size: 12px;
+  line-height: 1.55;
+  color: var(--text-2);
+}
+.skill-hint-label {
+  display: inline-block;
+  min-width: 52px;
+  margin-right: 6px;
+  padding: 0 5px;
+  border-radius: 4px;
+  font-size: 10.5px;
+  line-height: 17px;
+  text-align: center;
+  color: var(--primary);
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+}
+.skill-hint-label.when {
+  color: var(--text-3);
+}
+.skill-detail {
+  margin-top: 6px;
+}
+.skill-detail summary {
+  display: inline-block;
+  font-size: 11px;
+  color: var(--text-3);
+  cursor: pointer;
+  user-select: none;
+}
+.skill-detail summary:hover {
+  color: var(--primary);
+}
+.skill-detail-meta {
+  margin: 6px 0;
+  font-size: 11px;
+  color: var(--text-3);
+}
 .skill-prompt {
   font-size: 12px;
   line-height: 1.6;
@@ -7140,6 +7206,8 @@ body.is-resizing iframe {
   padding: 8px 10px;
   white-space: pre-wrap;
   word-break: break-word;
+  max-height: 260px;
+  overflow: auto;
 }
 .skill-try {
   flex-basis: 100%;
@@ -8390,6 +8458,56 @@ html[data-mode="novice"] .advanced-only {
   margin: 0;
   padding: 7px 10px;
   border-radius: 8px 8px 0 0;
+}
+/* 风险确认卡片：只用细边与标签强调，不铺满红色 */
+.approval-card.is-risk {
+  border-color: var(--warn-border);
+  box-shadow: inset 3px 0 0 var(--warn), var(--shadow-sm);
+}
+.approval-card.is-risk .approval-ico {
+  color: var(--warn);
+  background: var(--warn-soft);
+}
+.risk-tags {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px;
+  margin-bottom: 2px;
+}
+.risk-chip {
+  font-size: 10px;
+  line-height: 1.4;
+  padding: 1px 6px;
+  border-radius: 5px;
+  font-weight: 600;
+}
+.risk-chip.high {
+  color: var(--danger);
+  background: var(--danger-soft);
+  border: 1px solid var(--danger-border);
+}
+.risk-chip.warn {
+  color: var(--warn);
+  background: var(--warn-soft);
+  border: 1px solid var(--warn-border);
+}
+.risk-kind {
+  font-size: 10px;
+  color: var(--text-3);
+}
+.risk-preview {
+  margin-top: 6px;
+  padding: 6px 8px;
+  border-radius: 6px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  font-size: 11px;
+  color: var(--text-2);
+  white-space: pre-wrap;
+  word-break: break-all;
+  max-height: 140px;
+  overflow: auto;
 }
 
 /* ---------- 参考来源折叠为一行摘要 ---------- */

@@ -51,6 +51,9 @@ _TOOL_ROLES: dict[str, str] = {
     "plan_task": "提交分步计划（用户可编辑并确认）——复杂任务开始时调用",
     "update_plan": "逐步更新计划状态并汇报；失败时用 revise 换方案",
     "kb_search": "在本地知识库中检索原文片段，返回带编号的来源（引用时标注 [编号]）",
+    "load_skill": "按名称或 slug 读取提示词技能的完整做法（或代码技能用法），只读；需要某个技能的具体做法时调用",
+    "pii_scan": "扫描文本或工作区文件里的身份证、手机号、邮箱、银行卡与密钥，返回脱敏后的命中摘要",
+    "risk_assess": "预评估一次工具调用是否存在危险操作、越权越界、个人信息泄露或外发风险，不执行该工具",
 }
 
 
@@ -81,6 +84,7 @@ def build_system_prompt(
     workspace_root: str = "",
     has_kb: bool = False,
     kb_injected: bool = False,
+    selection_block: str = "",
 ) -> str:
     today = today or date.today()
     quoted = f"「{model}」" if model else "应用里配置的模型"
@@ -139,6 +143,30 @@ def build_system_prompt(
         )
     env_lines.append(f"· {tool_block}")
     sections.append("\n".join(env_lines))
+
+    if tool_names:
+        sections.append(
+            "【工具与技能选择】\n"
+            "· 先判断要不要工具：常识、写作、解释、闲聊直接回答；需要最新事实、精确计算、读写本机文件、操作网页/桌面或生成交付物时才调用。\n"
+            "· 若下方出现【本轮方向】，那只是系统按用户这句话给的方向提示（方向 + 可优先考虑的工具 + 可参考技能名），不是必须照做的步骤；自己判断是否合用，其它已开启工具照常可用。\n"
+            "· 同类工具分工：\n"
+            "  - 改已有 Word 用 docx_edit（一次完成所有改动）；新建 Word/Excel/PPT/PDF/图片用 create_artifact。\n"
+            "  - 纯算术用 calculator；数据处理、批处理、验证代码用 python_exec；读文件用 fs_read。\n"
+            "  - 查本地知识库用 kb_search；查网上信息先 web_search，读静态网页/JSON 用 http_request，需要 JS 渲染或点击填表才用 browser_open 系列。\n"
+            "  - 找文件先 fs_list / fs_search，再 fs_read。\n"
+            "· 技能分两种：提示词技能是做法模板，系统只会在方向里点出名字，需要具体做法时调用 load_skill 取回；代码技能已注册成 skill_<slug> 工具可直接调用。技能只在确实对当前任务有帮助时采用，普通问答、简单改写不要为了用技能去调 load_skill，也不要生硬套用技能步骤（若技能里的做法与本应用工具冲突，以本应用工具为准）。按技能做法执行时不要向用户说「我加载了技能」，也不要声称用了某技能却没按它的步骤做。\n"
+            "· 互相独立的工具调用可在同一轮并行发起；有先后依赖的按顺序来。工具失败先看 code 再决定换参数、换工具还是如实告诉用户，同一失败调用不要原样重试。"
+        )
+    if selection_block and tool_names:
+        sections.append(selection_block)
+
+    sections.append(
+        "【安全与隐私守则】\n"
+        "· 越界路径、内网/本机地址、危险命令会被系统直接拦截（code=risk_blocked），不要换写法绕过，如实说明被安全策略拦截。\n"
+        "· 对外发送前（POST/PUT 请求、网页表单、浏览器输入）先用 pii_scan 自查；不要把用户简历里的身份证、手机号、邮箱、银行卡或 API Key 原文发到外部网站/接口，必要时先脱敏或征得用户确认。\n"
+        "· 命中风险确认卡片或 code=risk_declined 时以用户决定为准，不要改用其它工具绕道执行同一操作。\n"
+        "· 本地读写与编辑文档不受 PII 限制，照常完成即可。"
+    )
 
     if tools & {"fs_list", "fs_read", "fs_write", "fs_search", "fs_delete", "fs_move", "create_artifact", "docx_edit"}:
         file_rules = [

@@ -123,8 +123,10 @@ register(
         name="web_search",
         display_name="联网搜索",
         description=(
-            "联网搜索网页。需要最新信息、事实核对、查资料时使用。"
-            "输入搜索关键词，返回标题、链接和摘要的列表；摘要不足时可再用 http_request 打开链接。"
+            "联网搜索网页并返回标题、链接与摘要（每条最多 300 字），需要最新信息、事实核对、查资料时使用。"
+            "engine=auto（默认）先查必应中国，失败或无结果自动降级 360 搜索，可指定 bing / so360；"
+            "max_results 1-10 默认 5。摘要不足以回答时，用 http_request 打开具体链接读全文。"
+            "仅返回搜索结果，不保证网页内容真实，引用事实时核对来源；失败 code=search_failed。"
         ),
         category="search",
         args_model=WebSearchArgs,

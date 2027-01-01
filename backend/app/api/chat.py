@@ -16,7 +16,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.agent.react import AgentRun, build_agent_graph, system_prompt
 from app.api.sessions import message_out
 from app.api.tools import enabled_tool_names
-from app.core import governance, kb, session_state
+from app.core import governance, kb, selector, session_state
 from app.core.config import settings
 from app.core.context import CURRENT_CTX, RunContext
 from app.core.security import decrypt_secret
@@ -48,7 +48,7 @@ COMPRESS_TRIGGER_CHARS = 6000  # 兼容旧常量（已不使用）
 
 # 这些工具的调用不写入工作记忆步骤（读类/元工具，避免刷屏）
 SKIP_STEP_TOOLS = {
-    "fs_list", "fs_read", "fs_search", "recall", "task_memory", "plan_task", "update_plan",
+    "fs_list", "fs_read", "fs_search", "recall", "task_memory", "plan_task", "update_plan", "load_skill",
 }
 
 # 正在生成的会话 → 运行上下文（含取消信号、待确认审批与慢步骤等待）
@@ -700,6 +700,7 @@ async def _build_system_text(
     tool_names: list[str],
     *,
     kb_injected: bool = False,
+    selection_block: str = "",
 ) -> str:
     try:
         ws = await load_workspace_config()
@@ -714,6 +715,7 @@ async def _build_system_text(
         workspace_root=workspace_root,
         has_kb=has_kb,
         kb_injected=kb_injected,
+        selection_block=selection_block,
     )
     extras: list[str] = []
     try:
@@ -746,8 +748,20 @@ async def context_snapshot(session_id: str, draft: str = "") -> dict:
         winfo = governance.resolve_window(cfg, model)
         window = max(1, int(winfo["window"]))
         tool_names = await enabled_tool_names(db)
+        selection_block = ""
+        if draft:
+            try:
+                _, selection_block = await selector.select_for_turn(
+                    db, draft, tool_names, saver=bool(cfg.get("saver_mode"))
+                )
+            except Exception:  # noqa: BLE001
+                selection_block = ""
         try:
-            system_text = await _build_system_text(session_id, target, tool_names) if target else ""
+            system_text = (
+                await _build_system_text(session_id, target, tool_names, selection_block=selection_block)
+                if target
+                else ""
+            )
         except Exception:  # noqa: BLE001
             system_text = ""
         conv = await _load_conv(db, session_id)
@@ -942,7 +956,21 @@ async def _stream_reply(
                 if hits:
                     kb_text, sources = kb.format_context(hits)
                     run.sources = sources
-            system_text = await _build_system_text(session_id, target, tool_names, kb_injected=bool(kb_text))
+            selection: dict = {}
+            selection_block = ""
+            if assistant_prompt is None:
+                try:
+                    selection, selection_block = await selector.select_for_turn(
+                        db, content, tool_names, saver=bool(cfg.get("saver_mode"))
+                    )
+                except Exception:  # noqa: BLE001 —— 预选失败不影响正常对话
+                    selection, selection_block = {}, ""
+                if selection.get("tools"):
+                    # 只调整工具定义顺序（推荐在前），不减少可用工具
+                    tool_names = selector.order_tools(tool_names, selection["tools"])
+            system_text = await _build_system_text(
+                session_id, target, tool_names, kb_injected=bool(kb_text), selection_block=selection_block
+            )
             if assistant_prompt is not None:
                 system_text = assistant_prompt + "\n\n" + system_text
             lc_messages: list = [SystemMessage(content=system_text)]
@@ -983,7 +1011,10 @@ async def _stream_reply(
                 step_seq += 1
                 return _sse("step", {"id": step_seq, "phase": phase, "label": label, **extra})
 
-            yield _step("thinking", "正在思考…")
+            if selection:
+                yield _sse("selection", selection)
+            think_label = "正在思考…"
+            yield _step("thinking", think_label)
 
             if tool_names:
                 async for ev, data in _stream_agent(target, lc_messages, tool_names, run, ctx, error_box):
@@ -1014,6 +1045,13 @@ async def _stream_reply(
                             yield _step("execute", "已确认，正在执行…")
                         else:
                             yield _step("execute", "已拒绝该操作")
+                        yield _sse(ev, data)
+                    elif ev == "risk_alert":
+                        kinds = "、".join((data or {}).get("kind_labels") or [])
+                        if (data or {}).get("blocked"):
+                            yield _step("risk", f"已安全拦截：{kinds or '风险操作'}")
+                        elif not (data or {}).get("merged"):
+                            yield _step("risk", f"风险预警：{kinds or '需确认'}")
                         yield _sse(ev, data)
                     elif ev in ("approval_remembered", "step_slow", "step_slow_resolved"):
                         yield _sse(ev, data)
@@ -1048,6 +1086,8 @@ async def _stream_reply(
                 meta_obj["sources"] = run.sources
             if compressed:
                 meta_obj["compressed"] = compressed
+            if selection:
+                meta_obj["selection"] = selection
 
             total_used_after = int(usage_before.get("total_tokens") or 0) + int(usage_meta["prompt_tokens"]) + int(
                 usage_meta["completion_tokens"]

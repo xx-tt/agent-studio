@@ -45,6 +45,8 @@ class RunContext:
     tool_cache: dict[str, str] = field(default_factory=dict)
     # 慢步骤等待选择：call_id -> Future(action)
     slow_waiters: dict[str, asyncio.Future] = field(default_factory=dict)
+    # 风险守卫给本次工具调用 appended 的提示，合并进工具自身的审批卡片（避免重复弹卡）
+    risk_hint: dict[str, Any] | None = None
 
     async def ask(
         self,
@@ -87,6 +89,10 @@ class RunContext:
         pl.setdefault("next", next_step or title)
         pl.setdefault("how", how or "")
         pl.setdefault("risk", risk)
+        if self.risk_hint and kind != "risk":
+            pl["risk_info"] = self.risk_hint
+            if self.risk_hint.get("summary"):
+                summary = f"{summary}｜⚠ {self.risk_hint['summary']}"
         # 只有低风险操作才展示「记住」按钮
         if remember_key and risk == "low":
             pl["remember_key"] = remember_key
