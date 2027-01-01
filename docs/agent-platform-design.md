@@ -497,7 +497,7 @@ v0.3.0 后端能力（文件读写、命令执行、交付物、记忆、计划�
 - 上下文条：`3.1k / 128.0k · 2.4%`，右侧只保留一枚徽标（`ctxEstBadge`：窗口估算 → 「窗口估算」，否则 token 估算 → 「估算」，都为 usage 时不显示），`title` 用 `ctxEstTitle` 写清「窗口按模型名匹配估算，可在设置手动填写真实值；token 按字符本地估算（模型尚未返回 usage）」。
 - 明细面板：去掉头部两枚 `est-tag`；底部 `.ctx-detail-note` 用 `ctxDetailNote` 拼成一行（`breakdown_note · 窗口 X 按模型名估算，可在「设置」修改 · 达到 80% 自动压缩并变黄，95% 变红 · 已开启省 token 模式`），阈值相同合并为「自动压缩并变黄」；上方加 1px 分隔线。
 - 输入框下方：复杂度只显示后端 `summary`（「复杂度：简单 · 直接回答」），不再追加「规则」小标签；未发送时显示「复杂度：发送后判断」（title 说明按规则估算）；与消耗项之间用一枚 `.meta-sep` 圆点分隔；消耗项去掉常驻点状下划线（保留 `（估算）` 标注，hover 才出现下划线）；预算/速率告警不再重复「（估算）」。
-- 页脚提示精简为「内容由模型生成，请核实重要信息 · 写操作会先确认 · 数据仅保存在本机」。
+- 页脚提示已整条移除（原「内容由模型生成，请核实重要信息 · 写操作会先确认 · 数据仅保存在本机」）；文件面板底部「点文件真实预览 · 右键…」说明条也一并移除，交互靠控件本身表达。
 
 ### 18.3 验证
 - `npm run build` 通过（`index-DoAlBgI4.js` / `index-DQX0tPFN.css`）。
@@ -629,3 +629,17 @@ v0.3.4 的应用图标是蓝底 + 圆角三角回环 + 菱形中枢，与界面�
 - `npm run build` 通过，`dist/favicon.svg` 为新几何。
 - `ui_polish2.py` 24/24 通过，截图确认侧栏品牌位与页脚 `v0.3.5` 正常。
 - 版本号 `backend/app/core/config.py` 与 `App.vue` 同步升到 0.3.5，重打 `releases/AgentTest-v0.3.5.zip`。
+
+---
+
+## 本地视觉工具 vision_emotion（毕业设计视觉模块接入，2027-01-01）
+
+> 来源：豆包侧独立完成的「视觉处理模块」（`D:/Doubao/毕业设计选题/vision/`，表情识别 MobileNetV3-Small @ FER2013，测试集 acc 68.96% / macro-F1 69.06%）按 `AgentStudio接入方案.md` 嫁接到本工程。
+
+- **资产位置**：模型随仓库放在 `backend/assets/vision/`（`emotion_mobilenetv3.onnx`、`yunet.onnx`），随 backend 一起打包；可用 `AGENT_VISION_MODEL_DIR` 覆盖，缺失时回退到 `<data>/models/vision/`。
+- **依赖与模型**：运行时不再依赖 PyTorch——`scripts/export_vision_emotion.py` 将 `best.pt` 导出为 `backend/assets/vision/emotion_mobilenetv3.onnx`（与 torch 输出最大误差 1.4e-5）；人脸检测用 `yunet.onnx`（OpenCV `FaceDetectorYN`，letterbox 640、阈值 0.7）。新增依赖 `opencv-python-headless`、`onnxruntime`（requirements.txt）。
+- **推理层** `backend/app/core/vision_emotion.py`：`model_status()` / `analyze_image()` / `analyze_array()`；中文路径用 `np.fromfile + cv2.imdecode`，ONNX 模型非 ASCII 路径先复制到临时目录（绕过 OpenCV C++ ONNX 读取器限制）；缺失依赖或模型抛 `EmotionUnavailable(code=deps_missing|no_model|model_error)`；结果带 7 类概率、Top3、框与摘要。
+- **工具层** `backend/app/tools/vision_tool.py`（注册名 `vision_emotion`，category=`vision`，默认开启、只读）：入参 `image`（授权目录内路径，走 `resolve_in_roots`）与 `save_annotated`（存到工作区 `.agent/vision/` 并登记产物）；返回统一信封，失败码 `path_denied / invalid_args / deps_missing / no_model / model_error`。
+- **接入既有机制**：`tools/__init__.py` 导入即注册、`base.TOOL_LIMITS` 写入边界与失败码、`agent/prompts.py` 的 `_TOOL_ROLES` 与「【本地视觉识别】」段落（与 qwen4-max 视觉模型分工：表情用本地小模型，语义/界面理解用视觉模型）、`core/selector.py` 新增 `vision_local` 方向规则（触发词 表情 / 人脸 / 什么情绪 / 什么表情 等）。
+- **前端**：工具页新增「视觉识别」分类与 `eye` 图标；前端已重建并同步运行实例 dist。
+- **验证**：3 张演示图 happy→开心 1.00、neutral→中性 1.00、sad→中性 0.69（悲伤↔中性的已知难点）；`tests/smoke_test.py` 新增 4 项（注册/识别/标注图/越界拦截），全量 166/166 通过。

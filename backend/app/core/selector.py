@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass, field
-from typing import Any, Iterable
+from typing import Any, Awaitable, Callable, Iterable
 
 from sqlalchemy import select
 
@@ -436,6 +436,16 @@ _TASK_RULES: tuple[dict[str, Any], ...] = (
         "tools": ("desktop_screenshot", "desktop_ui_tree", "desktop_window", "desktop_input"),
     },
     {
+        "id": "vision_local",
+        "label": "本地视觉识别（表情 / 人脸）",
+        "triggers": (
+            ("表情", 4), ("人脸", 4), ("什么表情", 4), ("什么情绪", 4), ("情绪识别", 4), ("表情识别", 4),
+            ("什么心情", 3), ("微笑", 2), ("笑脸", 2), ("神色", 2), ("人像", 2), ("照片里", 2), ("图里", 2),
+            ("这张图", 2), ("头像", 2), ("情绪", 1), ("识别一下", 1),
+        ),
+        "tools": ("vision_emotion", "desktop_screenshot", "fs_list"),
+    },
+    {
         "id": "shell",
         "label": "执行命令",
         "triggers": (
@@ -648,3 +658,153 @@ async def select_for_turn(
         "tools": recommended,
     }
     return meta, block
+
+
+# ---------------------------------------------------------------------------
+# 用户在输入框主动选择的技能 / 工具 / 快捷控制
+# ---------------------------------------------------------------------------
+
+# 与前端「+」面板里的「对话控制」一一对应；id 会随请求 chat.quick 传上来
+QUICK_ITEMS: dict[str, dict[str, Any]] = {
+    "kb": {
+        "label": "先查本地知识库",
+        "hint": "优先用 kb_search 检索并用 [编号] 标注出处；知识库里没有就如实说明，不要把通用知识说成出自知识库。",
+        "tools": ("kb_search",),
+    },
+    "web": {
+        "label": "先联网搜索",
+        "hint": "先用 web_search / http_request 查证再回答，并在回复里附上来源链接；查不到就如实说明没查到。",
+        "tools": ("web_search", "http_request"),
+    },
+    "saver": {
+        "label": "省 token 模式",
+        "hint": "历史上下文按精简策略处理，回答更紧凑，少客套与重复。",
+        "tools": (),
+    },
+}
+
+_MAX_PICKED_PROMPT_CHARS = 3200
+_MAX_PICKED_TOTAL_CHARS = 9000
+
+
+def _match_entry(ref: str, entries: list[SkillEntry]) -> SkillEntry | None:
+    """按 slug / 名称精确匹配（忽略大小写），匹配不到时退而做包含匹配。"""
+    ref = (ref or "").strip().lower()
+    if not ref:
+        return None
+    for e in entries:
+        if e.slug.lower() == ref or e.name.lower() == ref:
+            return e
+    for e in entries:
+        if ref in (e.slug.lower(), e.name.lower()) or e.name.lower() in ref:
+            return e
+    return None
+
+
+async def resolve_user_picks(
+    db,
+    *,
+    skills: Iterable[str] = (),
+    tools: Iterable[str] = (),
+    quick: Iterable[str] = (),
+    blocked_check: Callable[[str], Awaitable[bool]] | None = None,
+) -> tuple[dict[str, Any], str, list[str], set[str]]:
+    """解析输入框里主动选择的技能 / 工具 / 快捷控制。
+
+    返回 (摘要 meta, 注入系统提示的文本块, 本轮强制可用的工具, 快捷标记集合)。
+    工具是否真正可用由 `blocked_check` 判定（例如 shell_exec 需要全局开关），被阻断的直接忽略。
+    """
+    from app.tools.base import get_spec  # 延迟导入，避免循环依赖
+
+    flags: set[str] = set()
+    for q in quick or ():
+        qid = str(q or "").strip().lower()
+        if qid in QUICK_ITEMS:
+            flags.add(qid)
+
+    forced: list[str] = []
+    meta: dict[str, Any] = {"skills": [], "tools": [], "quick": []}
+    lines: list[str] = []
+    prompt_sections: list[str] = []
+
+    # 1) 技能：提示词技能直接注入完整做法；代码技能把它的工具强制带上
+    refs = [str(x).strip() for x in skills or () if str(x).strip()]
+    entries: list[SkillEntry] = []
+    if refs:
+        try:
+            entries = await load_entries(db)
+        except Exception:  # noqa: BLE001
+            entries = []
+    seen_slug: set[str] = set()
+    total_chars = 0
+    for ref in refs[:6]:
+        e = _match_entry(ref, entries)
+        if e is None or e.slug in seen_slug:
+            continue
+        seen_slug.add(e.slug)
+        meta["skills"].append({"slug": e.slug, "name": e.name, "kind": e.kind, "use": e.use, "id": e.slug})
+        if e.kind == "code":
+            tn = e.tool_name
+            if get_spec(tn) is not None and tn not in forced:
+                forced.append(tn)
+                lines.append(f"· 指定代码技能：{e.name} → 本轮直接调用工具 {tn}（{e.use}）")
+        else:
+            prompt = (e.prompt or "").strip()
+            if not prompt:
+                continue
+            if len(prompt) > _MAX_PICKED_PROMPT_CHARS:
+                prompt = prompt[:_MAX_PICKED_PROMPT_CHARS].rstrip() + "\n…（技能较长已节选）"
+            room = _MAX_PICKED_TOTAL_CHARS - total_chars
+            if room <= 200:
+                continue
+            if len(prompt) > room:
+                prompt = prompt[:room].rstrip() + "\n…（后续内容略）"
+            total_chars += len(prompt)
+            prompt_sections.append(f"【按用户指定技能执行：{e.name}】\n适用：{e.use}\n{prompt}")
+
+    # 2) 工具：校验存在且未被系统阻断；强制加入本轮可用工具
+    for ref in [str(x).strip() for x in tools or () if str(x).strip()][:8]:
+        spec = get_spec(ref)
+        if spec is None:
+            continue
+        if blocked_check is not None and await blocked_check(ref):
+            continue
+        if ref not in forced:
+            forced.append(ref)
+        if not any(t["name"] == ref for t in meta["tools"]):
+            meta["tools"].append({"name": ref, "label": spec.display_name or ref, "id": ref})
+
+    # 3) 快捷控制：按固定顺序输出，附带需要的工具
+    for qid in [k for k in QUICK_ITEMS if k in flags]:
+        item = QUICK_ITEMS[qid]
+        meta["quick"].append({"id": qid, "label": item["label"]})
+        for t in item.get("tools", ()):
+            if get_spec(t) is None:
+                continue
+            if blocked_check is not None and await blocked_check(t):
+                continue
+            if t not in forced:
+                forced.append(t)
+
+    if not (meta["skills"] or meta["tools"] or meta["quick"]):
+        return {}, "", [], set()
+
+    block_lines = ["【用户主动选择】（用户在输入框左侧面板里亲自指定了本轮配置，请照此执行；不用向用户复述这段说明）"]
+    if meta["skills"]:
+        block_lines.append(
+            "· 指定技能："
+            + "、".join(f"{s['name']}（{'代码技能' if s['kind'] == 'code' else '提示词技能'}）" for s in meta["skills"])
+        )
+    if meta["tools"]:
+        block_lines.append(
+            "· 指定工具：" + "、".join(f"{t['label']}（{t['name']}）" for t in meta["tools"]) + " → 本轮优先使用这些工具"
+        )
+    for qid in [k for k in QUICK_ITEMS if k in flags]:
+        block_lines.append(f"· {QUICK_ITEMS[qid]['label']}：{QUICK_ITEMS[qid]['hint']}")
+    if prompt_sections:
+        block_lines.append("（提示词技能做法见下方对应段落，不需要再调用 load_skill）")
+
+    block = "\n".join(block_lines)
+    if prompt_sections:
+        block += "\n\n" + "\n\n".join(prompt_sections)
+    return meta, block, forced, flags
