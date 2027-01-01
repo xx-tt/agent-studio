@@ -151,6 +151,7 @@ const navAll = [
   { to: '/workspace', label: '工作区', icon: 'folder' },
   { to: '/knowledge', label: '知识库', icon: 'knowledge' },
   { to: '/workflows', label: '工作流', icon: 'workflow' },
+  { to: '/skills', label: '技能', icon: 'brain' },
   { to: '/tools', label: '工具', icon: 'tools' },
   { to: '/settings', label: '设置', icon: 'settings' },
   { to: '/audit', label: '审计', icon: 'shield', advanced: true }

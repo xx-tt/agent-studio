@@ -172,8 +172,11 @@ register(
         name="http_request",
         display_name="HTTP 请求",
         description=(
-            "对公网地址发起 HTTP 请求，返回状态码、类型和正文（文本/JSON，最长默认 4000 字）。"
-            "适合读取接口 JSON、抓取搜索结果的网页正文；不能访问内网或本机地址。"
+            "对公网地址发起 HTTP 请求（GET/POST/PUT/PATCH/DELETE/HEAD），返回状态码、Content-Type 与正文（文本/JSON，max_chars 200-20000 默认 4000，超时 1-30 秒默认 15）。"
+            "适合读取接口 JSON、抓取搜索结果的网页正文；GET/HEAD 首次访问新域名弹批准卡（同会话同域名只问一次），"
+            "POST/PUT/PATCH/DELETE 或带 body 会额外触发外发风险确认，发送个人信息前先 pii_scan。"
+            "内网、本机与保留地址硬拒绝，重定向最多 4 次，非文本正文不返回。"
+            "失败码：approval_denied / invalid_url / timeout / too_many_redirects / request_failed。"
         ),
         category="net",
         args_model=HttpRequestArgs,

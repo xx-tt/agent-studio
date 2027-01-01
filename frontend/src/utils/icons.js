@@ -26,6 +26,7 @@ export const TOOL_ICONS = {
   remember: 'brain',
   recall: 'brain',
   task_memory: 'brain',
+  load_skill: 'brain',
   kb_search: 'knowledge',
   desktop_screenshot: 'desktop',
   desktop_ui_tree: 'uiTree',

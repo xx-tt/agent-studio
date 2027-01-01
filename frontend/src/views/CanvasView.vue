@@ -340,13 +340,20 @@ function boardPoint(ev) {
 }
 
 function startDrag(ev, n) {
+  endDrag()
   drag = { id: n.id, sx: ev.clientX, sy: ev.clientY, ox: n.x, oy: n.y }
-  window.addEventListener('pointermove', onDragMove)
-  window.addEventListener('pointerup', endDrag, { once: true })
+  window.addEventListener('pointermove', onDragMove, true)
+  window.addEventListener('pointerup', endDrag, true)
+  window.addEventListener('pointercancel', endDrag, true)
+  window.addEventListener('blur', endDrag)
 }
 
 function onDragMove(ev) {
   if (!drag) return
+  if (typeof ev.buttons === 'number' && ev.buttons === 0) {
+    endDrag()
+    return
+  }
   const n = nodes.value.find((x) => x.id === drag.id)
   if (!n) return
   n.x = Math.max(8, Math.min(BOARD_W - NODE_W - 8, drag.ox + (ev.clientX - drag.sx)))
@@ -354,30 +361,43 @@ function onDragMove(ev) {
 }
 
 function endDrag() {
-  window.removeEventListener('pointermove', onDragMove)
+  window.removeEventListener('pointermove', onDragMove, true)
+  window.removeEventListener('pointerup', endDrag, true)
+  window.removeEventListener('pointercancel', endDrag, true)
+  window.removeEventListener('blur', endDrag)
   drag = null
 }
 
 function startLink(ev, n) {
+  endLink()
   const p = boardPoint(ev)
   linking.value = { from: n.id }
   cursor.x = p.x
   cursor.y = p.y
-  window.addEventListener('pointermove', onLinkMove)
-  window.addEventListener('pointerup', endLink, { once: true })
+  window.addEventListener('pointermove', onLinkMove, true)
+  window.addEventListener('pointerup', endLink, true)
+  window.addEventListener('pointercancel', endLink, true)
+  window.addEventListener('blur', endLink)
 }
 
 function onLinkMove(ev) {
+  if (typeof ev.buttons === 'number' && ev.buttons === 0) {
+    endLink(ev)
+    return
+  }
   const p = boardPoint(ev)
   cursor.x = p.x
   cursor.y = p.y
 }
 
 function endLink(ev) {
-  window.removeEventListener('pointermove', onLinkMove)
+  window.removeEventListener('pointermove', onLinkMove, true)
+  window.removeEventListener('pointerup', endLink, true)
+  window.removeEventListener('pointercancel', endLink, true)
+  window.removeEventListener('blur', endLink)
   const from = linking.value && linking.value.from
   linking.value = null
-  if (!from) return
+  if (!from || !ev || !Number.isFinite(ev.clientX) || !Number.isFinite(ev.clientY)) return
   const el = document.elementFromPoint(ev.clientX, ev.clientY)
   const target = el && el.closest ? el.closest('[data-node-id]') : null
   const to = target ? target.getAttribute('data-node-id') : ''
@@ -569,7 +589,7 @@ onMounted(async () => {
 
 onBeforeUnmount(() => {
   window.removeEventListener('keydown', onKeydown)
-  window.removeEventListener('pointermove', onDragMove)
-  window.removeEventListener('pointermove', onLinkMove)
+  endDrag()
+  endLink()
 })
 </script>

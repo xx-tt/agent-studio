@@ -4,7 +4,7 @@ if (-not $Root) { $Root = Split-Path -Parent $PSScriptRoot }
 $Root = (Resolve-Path -LiteralPath $Root).Path
 
 # 版本号取自 backend/app/core/config.py
-$version = "0.4.0"
+$version = "0.7.0"
 $cfg = Join-Path $Root "backend\app\core\config.py"
 if (Test-Path -LiteralPath $cfg) {
   $m = Select-String -LiteralPath $cfg -Pattern 'version:\s*str\s*=\s*"([^"]+)"' | Select-Object -First 1
@@ -53,6 +53,15 @@ Agent 测试版 - 便携版 v$version
      （命令行方式：一键安装.bat -NoUi -InstallDir "路径" -NoStart -NoShortcuts）
   4. 启动后到「设置」里选供应商并填 API Key（默认 DeepSeek 预设），即可开始对话
   5. 所有数据、下载与产物都保存在安装目录内（data / downloads / electron-data）
+
+更新 / 升级（已经装过旧版本，不用卸载）：
+  1. 解压新版压缩包，双击「一键安装.bat」
+  2. 安装位置保持和旧版一致（默认位置或之前选的目录）；向导检测到已安装旧版会自动变成「升级向导」，
+     按钮显示「开始升级」，并提示「检测到已安装 v旧版本，将升级到 v$version」
+  3. 点「开始升级」后全自动：关闭正在运行的旧版 → 备份数据库到 data\backups\pre-upgrade-… →
+     只更新程序文件，有变化的依赖 / Electron / 前端页面才重建（没变就跳过）→ 自动启动新版
+  - 对话记录、设置、API Key、知识库、工作区与生成的文档全部保留
+  - 回退：关闭应用，把 data\backups\pre-upgrade-… 里的 app.db* 复制回 data\ 即可
 
 说明：
   - 安装不写注册表、不写系统目录；卸载 = 关闭应用后删除安装目录和桌面 / 开始菜单快捷方式

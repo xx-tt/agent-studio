@@ -92,6 +92,22 @@ TOOL_LIMITS: dict[str, str] = {
     "desktop_ui_tree": "限制：仅 Windows；app 参数填窗口标题或进程名关键字，留空返回窗口清单；最多 300 个元素，超出按广度优先截断；自绘界面（游戏/远程桌面）可能读不到元素（code=tree_empty），改用截屏+坐标。返回的 ref 只在对应 tree_id 下有效，过期需重新读取。失败：code=deps_missing、window_not_found、tree_empty、no_session。",
     "desktop_input": "限制：仅 Windows；每次执行前弹批准卡片（高风险，不提供记住）；点击优先用 desktop_ui_tree 的 ref 定位（需带对应 tree_id），坐标一律 0-1000 归一化（主屏）；type 支持中文（剪贴板粘贴，输入后恢复原剪贴板）；key 只接受 pyautogui 键名（组合键用 + 连接）；鼠标甩到屏幕左上角会触发紧急制动中止。失败：code=invalid_args、approval_denied、action_failed、deps_missing、no_session。",
     "desktop_window": "限制：仅 Windows；list 只读免审批，激活/最小化/最大化弹低风险卡片（可会话内记住），close 弹高风险卡片；按窗口标题或进程名关键字定位。失败：code=window_not_found、window_failed、deps_missing、no_session。",
+    "pii_scan": "限制：只读扫描文本或工作区内的单个文件（txt/md/csv/json/docx/xlsx，上限 2MB），识别身份证、手机号、邮箱、银行卡号与密钥/口令；返回命中类型、数量与脱敏预览，不输出原文。失败：code=invalid_args、read_failed。",
+    "risk_assess": "限制：只做预评估，不执行目标工具；返回系统级硬拦截（越界路径、内网地址、危险命令）或是否需要用户确认（危险操作、外发数据、个人信息）。失败：code=invalid_args。",
+    "load_skill": "限制：只读取已启用技能的文本做法或参数说明，不执行代码、不修改技能；提示词最多返回 4000 字符。匹配到多个候选时返回 candidates 列表，请用 slug 精确再查。失败：code=not_found（无匹配，data.available 列出可用技能）、io_error。",
+    # 悬浮应用助手专用工具（不在普通工具页暴露开关），同样给出边界与失败码
+    "setup_status": "限制：只读汇总模型、向量/视觉、知识库、工具开关、MCP 与一键场景状态；不修改任何配置。失败：code=setup_error。",
+    "setup_apply_scenario": "限制：key 仅支持 document_qa / desktop / dev / mcp；先弹审批卡片，用户批准后才会创建模型、开工具或装 MCP；不接受 API Key。失败：code=approval_denied、invalid_scenario、setup_failed。",
+    "setup_model": "限制：kind 仅支持 embedding / vision；只借用已有主模型 API Key 自动创建同类模型并测试连通，不接受明文 Key，不覆盖现有默认模型。失败：code=approval_denied、no_main_key、model_test_failed。",
+    "setup_tool": "限制：name 必须是已注册的内置工具名；开启 shell_exec 会同步打开「设置 → 命令执行」总开关；关闭工具后模型立即看不到该工具。失败：code=unknown_tool、approval_denied。",
+    "setup_mcp": "限制：template 仅支持 filesystem / fetch / git / sqlite / sequential_thinking；filesystem / git 需 dir，sqlite 需 db，缺少时先向用户询问；创建后会自动测试连接并同步工具。失败：code=approval_denied、mcp_connect_failed、invalid_args。",
+    "setup_kb_build": "限制：action 仅支持 status / import / rebuild / search / guide；import 只能读授权工作区内的文件（需用户批准）；rebuild 在未配向量模型时自动借用主模型 Key 创建并全量重建索引（需批准）。失败：code=approval_denied、path_denied、missing_arg、model_test_failed、invalid_action。",
+    "setup_guide": "限制：只读回答固定主题说明，topic 仅支持 start / kb / desktop / mcp / shell / approval / privacy。失败：code=unknown_topic。",
+    "setup_navigate": "限制：只读定位并高亮前端界面，不修改数据；仅用于回答「在哪 / 带我去」。失败：code=route_not_found、invalid_args。",
+    "setup_list_items": "限制：只读盘点，what 仅支持 models / skills / workflows / documents / tools / mcp；返回已存在对象的简要清单。失败：code=invalid_args。",
+    "setup_switch_model": "限制：只能把已有模型设为默认，按名称/模型 ID/模型名模糊匹配；不创建模型、不接受 API Key；匹配不唯一时列出候选请用户确认。失败：code=not_found、ambiguous、approval_denied。",
+    "setup_skill": "限制：action 支持 create / list / update / toggle；code 技能需定义 run(args)，禁止子进程、删文件与外连；prompt 技能不会被聊天自动触发，需在工作流步骤引用或由 AI 构建工作流选用。失败：code=approval_denied、invalid_args、skill_error。",
+    "setup_workflow": "限制：action 支持 create / list / update；步骤 3-6 个为宜，支持 {参数} 与 {参数=默认值} 模板；创建后需批准。失败：code=approval_denied、invalid_args。",
 }
 
 RETURN_CONTRACT = (

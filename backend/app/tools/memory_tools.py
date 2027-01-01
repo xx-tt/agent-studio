@@ -100,7 +100,11 @@ register(
     ToolSpec(
         name="recall",
         display_name="回忆",
-        description="按关键词检索已保存的长期记忆；平时系统会自动把长期记忆放进上下文，需要精确查找时再用。",
+        description=(
+            "按关键词检索跨会话长期记忆（用户偏好、稳定事实、备注），query 留空则返回全部，limit 控制条数（1-50）。"
+            "系统平时已自动把长期记忆放进上下文；只有在需要精确查找某条记录时才调用。"
+            "无匹配时返回 ok=true 且 data.count=0，这不是错误。"
+        ),
         category="agent",
         args_model=RecallArgs,
         handler=recall_run,

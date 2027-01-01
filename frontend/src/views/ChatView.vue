@@ -441,10 +441,18 @@
         <!-- 权限请求：贴在输入框上方；同意在左、拒绝在右 -->
         <div v-if="pendingApprovals.length" class="approval-dock" :class="{ stacked: !!questionDock }" role="alertdialog" aria-live="assertive">
           <div v-for="item in pendingApprovals" :key="item.tc.id || item.ap.id" class="approval-dock-item">
-            <div v-if="item.ap.decision == null" class="approval-card compact in-dock">
+            <div
+              v-if="item.ap.decision == null"
+              class="approval-card compact in-dock"
+              :class="{ 'is-risk': item.ap.kind === 'risk' || item.ap.payload.risk_info }"
+            >
               <div class="approval-head">
                 <span class="approval-ico"><AppIcon :name="approvalIcon(item.ap.kind)" :stroke-width="1.9" /></span>
                 <div class="approval-titles">
+                  <div v-if="riskKinds(item.ap).length" class="risk-tags">
+                    <span class="risk-chip" :class="riskLevel(item.ap)">{{ riskLevel(item.ap) === 'high' ? '高风险' : '需注意' }}</span>
+                    <span v-for="k in riskKinds(item.ap)" :key="k" class="risk-kind">{{ k }}</span>
+                  </div>
                   <div class="approval-title">{{ item.ap.title }}</div>
                   <div class="approval-sub">{{ item.ap.summary }}</div>
                 </div>
@@ -461,7 +469,7 @@
                 <AppIcon name="file" :stroke-width="1.8" />
                 <span>{{ approvalBrief(item.ap) }}</span>
               </div>
-              <details v-if="item.ap.payload.diff || item.ap.kind === 'plan'" class="approval-more">
+              <details v-if="item.ap.payload.diff || item.ap.kind === 'plan' || riskPreview(item.ap)" class="approval-more">
                 <summary>查看详情</summary>
                 <div v-if="item.ap.payload.diff" class="diff-view">
                   <div v-for="(line, i) in diffLines(item.ap.payload.diff)" :key="i" class="diff-line" :class="line.cls">{{ line.text || ' ' }}</div>
@@ -469,6 +477,7 @@
                 <div v-if="item.ap.kind === 'plan'" class="approval-plan-detail">
                   <div v-for="(s, i) in item.ap.editSteps" :key="i" class="approval-plan-step">{{ i + 1 }}. {{ s.text }}</div>
                 </div>
+                <div v-if="riskPreview(item.ap)" class="risk-preview">{{ riskPreview(item.ap) }}</div>
               </details>
               <div v-if="item.ap.error" class="approval-error">{{ item.ap.error }}</div>
               <div class="approval-actions">
@@ -693,7 +702,7 @@
 
     <ResizeHandle
       v-if="filesOpen"
-      side="left"
+      side="right"
       :width="filesWidth"
       :min="220"
       :max="420"
@@ -941,6 +950,22 @@ function approvalBrief(ap) {
   if (p.path) return p.size_before != null ? `${p.path}（${formatSize(p.size_before)} → ${formatSize(p.size_after)}）` : p.path
   if (p.url || p.host) return p.url || p.host
   return p.detail || p.note || ''
+}
+function riskInfo(ap) {
+  const p = (ap && ap.payload) || {}
+  return p.risk_info || (ap && ap.kind === 'risk' ? p : null)
+}
+function riskLevel(ap) {
+  const info = riskInfo(ap)
+  return info && info.level === 'high' ? 'high' : 'warn'
+}
+function riskKinds(ap) {
+  const info = riskInfo(ap)
+  return (info && info.kind_labels) || []
+}
+function riskPreview(ap) {
+  const info = riskInfo(ap)
+  return (info && info.preview) || ''
 }
 const expandedSources = ref(new Set())
 const expandedSourceTexts = ref(new Set())
@@ -1283,7 +1308,7 @@ function quickPreview(tc) {
   return { ...d.preview, path: d.path || d.preview.path, size: d.size || d.preview.size, title: d.title || d.preview.title }
 }
 function approvalIcon(kind) {
-  return { file_write: 'edit', file_delete: 'trash', file_move: 'move', shell: 'terminal', plan: 'plan' }[kind] || 'shield'
+  return { file_write: 'edit', file_delete: 'trash', file_move: 'move', shell: 'terminal', plan: 'plan', risk: 'shield' }[kind] || 'shield'
 }
 function diffLines(diff) {
   return String(diff || '')

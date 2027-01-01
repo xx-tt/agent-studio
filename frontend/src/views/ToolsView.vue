@@ -69,7 +69,9 @@ const CATEGORY_LABELS = [
   { key: 'desktop', label: '桌面操作' },
   { key: 'mcp', label: 'MCP 工具' },
   { key: 'compute', label: '计算' },
-  { key: 'agent', label: '记忆、计划与产物' }
+  { key: 'agent', label: '记忆、计划与产物' },
+  { key: 'skill', label: '技能工具' },
+  { key: 'security', label: '安全与隐私' }
 ]
 
 const tools = ref([])
