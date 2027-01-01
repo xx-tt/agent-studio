@@ -54,6 +54,7 @@ def message_out(m: Message) -> dict:
     cum_tokens: int | None = None
     context_info: dict | None = None
     attachments: list[dict] = []
+    picks: dict = {}
     try:
         meta = json.loads(m.meta or "{}")
         if isinstance(meta, dict):
@@ -67,6 +68,7 @@ def message_out(m: Message) -> dict:
             cum_tokens = meta.get("cum_tokens")
             context_info = meta.get("context")
             attachments = meta.get("attachments") or []
+            picks = meta.get("picks") or {}
     except Exception:  # noqa: BLE001
         pass
     return {
@@ -83,6 +85,7 @@ def message_out(m: Message) -> dict:
         "cum_tokens": cum_tokens,
         "context": context_info,
         "attachments": attachments,
+        "picks": picks,
         "created_at": m.created_at.isoformat() if m.created_at else None,
     }
 

@@ -31,7 +31,8 @@ export const TOOL_ICONS = {
   desktop_screenshot: 'desktop',
   desktop_ui_tree: 'uiTree',
   desktop_input: 'mouse',
-  desktop_window: 'appWindow'
+  desktop_window: 'appWindow',
+  vision_emotion: 'eye'
 }
 
 export const ARTIFACT_ICONS = {

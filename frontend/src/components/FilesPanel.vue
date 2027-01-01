@@ -128,9 +128,6 @@
     </div>
     <div v-else-if="notice" class="files-notice">{{ notice }}</div>
     <div v-if="actionError" class="files-action-error">{{ actionError }}</div>
-    <footer class="files-panel-foot">
-      {{ view === 'trash' ? '右键文件可恢复或彻底删除' : '点文件真实预览 · 右键文件可重命名 / 删除 / 更多操作' }}
-    </footer>
 
     <teleport to="body">
       <div

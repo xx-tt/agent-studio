@@ -67,6 +67,7 @@ const CATEGORY_LABELS = [
   { key: 'search', label: '搜索' },
   { key: 'net', label: '网络与浏览器' },
   { key: 'desktop', label: '桌面操作' },
+  { key: 'vision', label: '视觉识别' },
   { key: 'mcp', label: 'MCP 工具' },
   { key: 'compute', label: '计算' },
   { key: 'agent', label: '记忆、计划与产物' },

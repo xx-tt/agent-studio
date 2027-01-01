@@ -67,6 +67,14 @@
                   :title="a.path"
                 >{{ a.name || a.path }}</span>
               </div>
+              <div v-if="userPickChips(m).length" class="user-attach-line user-pick-line">
+                <AppIcon name="tools" :stroke-width="1.8" />
+                <span
+                  v-for="p in userPickChips(m)"
+                  :key="p.key"
+                  class="user-attach-chip"
+                >{{ p.kindLabel }}：{{ p.label }}</span>
+              </div>
               <div v-if="userOverflow[m._k]" class="user-fold-ctrl">
                 <span v-if="!expandedUsers.has(m._k)" class="user-fold-note">已折叠 · 共 {{ m.content.length }} 字</span>
                 <button
@@ -494,7 +502,42 @@
         </div>
 
         <div class="composer-box" :class="{ 'has-question-dock': !!questionDock || pendingApprovals.length > 0 }">
+          <ComposerPlusMenu
+            class="composer-plus"
+            :picked="picks"
+            :disabled="streaming"
+            @pick="onPick"
+            @file="openFilePicker"
+            @screenshot="startScreenshot"
+            @notify="showToast"
+          />
           <div class="composer-input-wrap">
+            <div v-if="picks.length" class="attach-list pick-list">
+              <span
+                v-for="p in picks"
+                :key="p.key"
+                class="pick-chip"
+                :class="[p.kind, { pinned: p.pinned }]"
+                :title="pickChipTitle(p)"
+              >
+                <AppIcon :name="pickKindIcon(p)" :stroke-width="1.8" />
+                <span class="pick-chip-kind">{{ pickKindLabel(p.kind) }}</span>
+                <span class="pick-chip-name">{{ p.label }}</span>
+                <button
+                  class="pick-pin"
+                  :class="{ on: p.pinned }"
+                  type="button"
+                  :title="p.pinned ? '已固定：每轮自动带上 · 点击取消固定' : '仅本轮生效 · 点击固定为每轮自动带上'"
+                  :aria-pressed="p.pinned ? 'true' : 'false'"
+                  @click="togglePin(p)"
+                >
+                  <AppIcon name="pin" :stroke-width="1.9" />
+                </button>
+                <button class="attach-remove" type="button" title="移除" @click="removePick(p)">
+                  <AppIcon name="close" :stroke-width="2" />
+                </button>
+              </span>
+            </div>
             <div v-if="attachments.length" class="attach-list">
               <div
                 v-for="a in attachments"
@@ -517,22 +560,13 @@
               ref="inputEl"
               v-model="input"
               rows="1"
-              :placeholder="(questionDock && questionDock.customizing) ? '输入自定义回答，Enter 确认…' : (streaming ? '正在生成，可点击右侧按钮停止' : (attachments.length ? '已添加文件，补充说明或直接 Enter 发送' : '输入消息，Enter 发送，Shift+Enter 换行 · 可直接拖入文件'))"
+              :placeholder="(questionDock && questionDock.customizing) ? '输入自定义回答，Enter 确认…' : (streaming ? '正在生成，可点击右侧按钮停止' : (attachments.length || picks.length ? '已选择文件或功能，补充说明或直接 Enter 发送' : '输入消息，Enter 发送，Shift+Enter 换行 · 可直接拖入文件'))"
               @input="autoGrow"
               @paste="onPaste"
               @keydown.enter.exact.prevent="send"
             ></textarea>
           </div>
           <input ref="fileInputEl" type="file" multiple class="hidden-file-input" @change="onPickFiles" />
-          <button
-            v-if="!streaming"
-            class="icon-btn attach-btn"
-            title="添加文件到输入框（也可把文件直接拖进界面）"
-            aria-label="添加文件"
-            @click="fileInputEl && fileInputEl.click()"
-          >
-            <AppIcon name="plus" :stroke-width="2" />
-          </button>
           <button
             v-if="streaming"
             class="send-btn stop"
@@ -543,7 +577,7 @@
           >
             <AppIcon name="stop" :stroke-width="2" />
           </button>
-          <button v-else class="send-btn" :disabled="!input.trim()" title="发送" @click="send">
+          <button v-else class="send-btn" :disabled="!input.trim() && !attachments.length" title="发送" @click="send">
             <AppIcon name="send" :stroke-width="2" />
           </button>
         </div>
@@ -565,7 +599,6 @@
             <AppIcon name="alert" :stroke-width="2" /> 近 5 分钟消耗偏快（{{ fmtTok(ratePerMin) }} token/分钟）
           </span>
         </div>
-        <div class="composer-hint">内容由模型生成，请核实重要信息 · 写操作会先确认 · 数据仅保存在本机</div>
       </div>
 
       <!-- 任务面板：目标 / 计划 / 产物 / 改动 / 步骤 / 摘要 -->
@@ -856,6 +889,42 @@
       </div>
     </teleport>
 
+    <!-- 截屏：选择屏幕或窗口 -->
+    <teleport to="body">
+      <div v-if="shotPicker.open" class="modal-mask" @click.self="closeShotPicker">
+        <div class="modal-card shot-modal">
+          <div class="modal-head">
+            <h3>选择要截取的区域</h3>
+            <button class="icon-btn always" title="关闭" @click="closeShotPicker"><AppIcon name="close" :stroke-width="2" /></button>
+          </div>
+          <div class="shot-body">
+            <div v-if="shotPicker.loading" class="empty-tip">正在获取屏幕画面…</div>
+            <div v-else-if="!shotPicker.sources.length" class="empty-tip">没有可截取的屏幕或窗口（截屏需在桌面应用中使用）</div>
+            <div v-else class="shot-grid">
+              <button
+                v-for="s in shotPicker.sources"
+                :key="s.id"
+                class="shot-item"
+                type="button"
+                :title="s.name"
+                @click="chooseShot(s)"
+              >
+                <span class="shot-thumb"><img :src="s.thumbnail" :alt="s.name" /></span>
+                <span class="shot-name">
+                  <AppIcon :name="s.kind === 'screen' ? 'desktop' : 'appWindow'" :stroke-width="1.8" />
+                  {{ s.name }}
+                </span>
+              </button>
+            </div>
+          </div>
+          <div class="modal-foot">
+            <span class="config-meta">选中的画面会作为图片附件贴到输入框，随消息一起发给模型看。</span>
+            <button class="btn" @click="closeShotPicker">取消</button>
+          </div>
+        </div>
+      </div>
+    </teleport>
+
     <transition name="toast">
       <div v-if="fileDrag" class="file-drop-overlay">
         <div class="file-drop-box">
@@ -883,6 +952,7 @@ import ToolResult from '../components/ToolResult.vue'
 import PreviewDrawer from '../components/PreviewDrawer.vue'
 import FilesPanel from '../components/FilesPanel.vue'
 import ResizeHandle from '../components/ResizeHandle.vue'
+import ComposerPlusMenu from '../components/ComposerPlusMenu.vue'
 import { copyText } from '../utils/clipboard'
 import { confirmDialog } from '../utils/confirm'
 import { usePanelWidth } from '../utils/layoutPrefs'
@@ -931,6 +1001,10 @@ const suggestions = [
 const messages = ref([])
 const input = ref('')
 const attachments = ref([])
+// 输入框左侧「+」主动选择的技能 / 工具 / 快捷控制：默认仅本轮生效，可点图钉固定为每轮自动带上
+const picks = ref([])
+const PICK_KIND_LABELS = { skill: '技能', tool: '工具', quick: '快捷' }
+const shotPicker = reactive({ open: false, loading: false, sources: [] })
 const fileDrag = ref(false)
 const fileInputEl = ref(null)
 const questionDock = ref(null)
@@ -2554,6 +2628,168 @@ function attachmentPayload() {
     .map((a) => ({ path: a.path, name: a.name || a.path, size: a.size || 0 }))
 }
 
+/* ---------------- 输入框左侧「+」：主动选择技能 / 工具 / 快捷控制 ---------------- */
+
+function pickKindLabel(kind) {
+  return PICK_KIND_LABELS[kind] || '功能'
+}
+function pickKindIcon(p) {
+  if (p.kind === 'skill') return 'brain'
+  if (p.kind === 'tool') return 'tools'
+  return p.id === 'kb' ? 'knowledge' : (p.id === 'web' ? 'search' : 'plan')
+}
+function pickChipTitle(p) {
+  const base = p.sub || p.label
+  return p.pinned ? `${base}（已固定：每轮自动带上）` : `${base}（仅本轮生效）`
+}
+function userPickChips(m) {
+  const raw = m && m.picks
+  if (!raw) return []
+  if (Array.isArray(raw)) return raw
+  const out = []
+  for (const s of raw.skills || []) out.push({ key: 'skill:' + (s.slug || s.name), kindLabel: '技能', label: s.name })
+  for (const t of raw.tools || []) out.push({ key: 'tool:' + (t.name || t.label), kindLabel: '工具', label: t.label || t.name })
+  for (const q of raw.quick || []) out.push({ key: 'quick:' + (q.id || q.label), kindLabel: '快捷', label: q.label })
+  return out
+}
+function pinStorageKey(sid) {
+  return `agentStudio.pinnedPicks.${sid || 'new'}`
+}
+function savePinnedPicks(sid = currentId.value) {
+  try {
+    const key = pinStorageKey(sid)
+    const pinned = picks.value
+      .filter((p) => p.pinned)
+      .map(({ kind, id, label, sub }) => ({ kind, id, label, sub, pinned: true }))
+    if (pinned.length) localStorage.setItem(key, JSON.stringify(pinned))
+    else localStorage.removeItem(key)
+  } catch (e) {
+    /* 本地存储不可用时忽略 */
+  }
+}
+function loadPinnedPicks(sid) {
+  let list = []
+  try {
+    const raw = localStorage.getItem(pinStorageKey(sid))
+    if (raw) list = JSON.parse(raw)
+  } catch (e) {
+    list = []
+  }
+  picks.value = (Array.isArray(list) ? list : [])
+    .filter((x) => x && x.kind && x.id)
+    .map((x) => ({ key: `${x.kind}:${x.id}`, kind: x.kind, id: x.id, label: x.label || x.id, sub: x.sub || '', pinned: true }))
+}
+function onPick(item) {
+  if (!item || !item.kind || !item.id) return
+  const k = `${item.kind}:${item.id}`
+  const idx = picks.value.findIndex((p) => p.key === k)
+  if (idx >= 0) {
+    picks.value.splice(idx, 1)
+  } else {
+    picks.value.push({
+      key: k,
+      kind: item.kind,
+      id: item.id,
+      label: item.label || item.id,
+      sub: item.sub || '',
+      pinned: false
+    })
+  }
+  savePinnedPicks()
+}
+function removePick(p) {
+  picks.value = picks.value.filter((x) => x.key !== p.key)
+  savePinnedPicks()
+}
+function togglePin(p) {
+  p.pinned = !p.pinned
+  savePinnedPicks()
+}
+function openFilePicker() {
+  if (fileInputEl.value) fileInputEl.value.click()
+}
+function consumePicks() {
+  const picked = {
+    skills: picks.value.filter((p) => p.kind === 'skill').map((p) => p.id),
+    tools: picks.value.filter((p) => p.kind === 'tool').map((p) => p.id),
+    quick: picks.value.filter((p) => p.kind === 'quick').map((p) => p.id)
+  }
+  const display = picks.value.map((p) => ({ key: p.key, kind: p.kind, kindLabel: pickKindLabel(p.kind), label: p.label }))
+  return { picked, display }
+}
+
+/* ---------------- 截屏：把屏幕/窗口截成图片附件 ---------------- */
+
+function closeShotPicker() {
+  shotPicker.open = false
+  shotPicker.loading = false
+  shotPicker.sources = []
+}
+async function startScreenshot() {
+  const rt = window.agentRuntime
+  if (rt && typeof rt.screenSources === 'function') {
+    shotPicker.open = true
+    shotPicker.loading = true
+    shotPicker.sources = []
+    try {
+      const list = await rt.screenSources()
+      shotPicker.sources = Array.isArray(list) ? list : []
+    } catch (e) {
+      shotPicker.sources = []
+    }
+    shotPicker.loading = false
+    return
+  }
+  // 浏览器 / 非桌面环境兜底：用系统录屏选择器抓一帧
+  if (navigator.mediaDevices && typeof navigator.mediaDevices.getDisplayMedia === 'function') {
+    let stream = null
+    try {
+      stream = await navigator.mediaDevices.getDisplayMedia({ video: true, audio: false })
+      const track = stream.getVideoTracks()[0]
+      const video = document.createElement('video')
+      video.srcObject = stream
+      video.muted = true
+      await video.play()
+      await new Promise((r) => setTimeout(r, 160))
+      const canvas = document.createElement('canvas')
+      canvas.width = video.videoWidth || 1280
+      canvas.height = video.videoHeight || 720
+      canvas.getContext('2d').drawImage(video, 0, 0, canvas.width, canvas.height)
+      const blob = await new Promise((r) => canvas.toBlob(r, 'image/png'))
+      if (blob) await addScreenshotBlob(blob)
+      else showToast('截屏失败，请重试')
+    } catch (e) {
+      if (e && e.name !== 'NotAllowedError' && e.name !== 'AbortError') {
+        showToast('截屏失败：' + (e.message || e))
+      }
+    } finally {
+      if (stream) stream.getTracks().forEach((t) => t.stop())
+    }
+    return
+  }
+  showToast('当前环境不支持截屏，请在桌面应用中使用')
+}
+async function chooseShot(source) {
+  shotPicker.open = false
+  shotPicker.loading = false
+  shotPicker.sources = []
+  try {
+    const res = await fetch(source.thumbnail)
+    const blob = await res.blob()
+    await addScreenshotBlob(blob)
+  } catch (e) {
+    showToast('截屏处理失败：' + (e.message || e))
+  }
+}
+async function addScreenshotBlob(blob) {
+  const d = new Date()
+  const pad = (n) => String(n).padStart(2, '0')
+  const name = `截屏_${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}_${pad(d.getHours())}${pad(d.getMinutes())}${pad(d.getSeconds())}.png`
+  const file = new File([blob], name, { type: 'image/png' })
+  await addFiles([file])
+  showToast('已截屏并附加到输入框')
+}
+
 async function addFiles(fileList) {
   const files = Array.from(fileList || [])
   if (!files.length) return
@@ -2624,11 +2860,16 @@ async function send() {
     advanceQuestions()
     return
   }
-  if (!fullText) return
+  if (!fullText) {
+    if (picks.value.length) showToast('先输入要做什么，再按 Enter 发送（已选的功能会一起生效）')
+    return
+  }
+  const { picked, display } = consumePicks()
   input.value = ''
   attachments.value = []
+  picks.value = picks.value.filter((p) => p.pinned)
   resetInputHeight()
-  await sendPrompt(fullText, { attachments: attached })
+  await sendPrompt(fullText, { attachments: attached, pickDisplay: display, ...picked })
 }
 
 async function sendPrompt(text, opts = {}) {
@@ -2643,7 +2884,8 @@ async function sendPrompt(text, opts = {}) {
     _k: nextKey(),
     role: 'user',
     content: text,
-    attachments: opts.attachments || []
+    attachments: opts.attachments || [],
+    picks: opts.pickDisplay || []
   }
   const startedAt = Date.now()
   // 用 reactive 包一层：流式渐显每帧改 content 时才能触发视图更新（普通对象改属性不会触发）
@@ -2846,7 +3088,14 @@ async function sendPrompt(text, opts = {}) {
           kickReveal(0)
         }
       },
-      { signal: controller.signal, forceBudget: !!opts.forceBudget, attachments: opts.attachments || [] }
+      {
+        signal: controller.signal,
+        forceBudget: !!opts.forceBudget,
+        attachments: opts.attachments || [],
+        skills: opts.skills || [],
+        tools: opts.tools || [],
+        quick: opts.quick || []
+      }
     )
     // 等剩余文字渐显收尾后再结束「生成中」状态，避免内容突然整段跳出
     await drainReveal()
@@ -2962,7 +3211,18 @@ onMounted(() => {
   clockTimer = setInterval(() => {
     now.value = Date.now()
   }, 1000)
+  loadPinnedPicks(currentId.value)
   bootFromQuery(typeof route.query.sid === 'string' ? route.query.sid : '')
+})
+
+// 切换会话时：一次性选择清空，固定（pin）选择按会话恢复
+watch(currentId, (sid, old) => {
+  if (!old && sid) {
+    // 新对话刚创建：当前固定项迁移到新会话键，保持不丢
+    savePinnedPicks(sid)
+    return
+  }
+  loadPinnedPicks(sid)
 })
 
 watch(
