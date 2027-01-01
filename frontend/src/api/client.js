@@ -44,7 +44,10 @@ export async function streamChat(sessionId, content, handlers = {}, opts = {}) {
     body: JSON.stringify({
       content,
       attachments: options.attachments || [],
-      force_budget: !!options.forceBudget
+      force_budget: !!options.forceBudget,
+      skills: options.skills || [],
+      tools: options.tools || [],
+      quick: options.quick || []
     }),
     signal: options.signal
   })

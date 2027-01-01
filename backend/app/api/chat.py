@@ -65,6 +65,9 @@ class ChatIn(BaseModel):
     content: str
     attachments: list[ChatAttachment] = Field(default_factory=list)  # 独立附加文件，不污染用户消息正文
     force_budget: bool = False  # 预算已用尽时用户确认「继续本次」后为 True
+    skills: list[str] = Field(default_factory=list)  # 输入框主动选择的技能（slug 或名称）
+    tools: list[str] = Field(default_factory=list)  # 输入框主动选择的工具（工具名）
+    quick: list[str] = Field(default_factory=list)  # 快捷控制：kb / web / saver
 
 
 class SlowIn(BaseModel):
@@ -72,8 +75,12 @@ class SlowIn(BaseModel):
     action: Literal["continue", "skip", "abort"] = "continue"
 
 
-def _attachment_context(attachments: list[ChatAttachment] | None) -> tuple[str, list[dict]]:
-    """把附加文件转成后台系统上下文与展示清单，不拼进用户消息正文。"""
+async def _attachment_context(attachments: list[ChatAttachment] | None) -> tuple[str, list[dict]]:
+    """把附加文件转成后台系统上下文与展示清单，不拼进用户消息正文。
+
+    图片附件（例如输入框「截屏」生成的 PNG）会先用视觉模型转成文字描述再交给主模型；
+    没有配置视觉模型时只给出提示，不阻塞对话。
+    """
     items: list[dict] = []
     seen: set[str] = set()
     for a in attachments or []:
@@ -89,7 +96,45 @@ def _attachment_context(attachments: list[ChatAttachment] | None) -> tuple[str, 
     if not items:
         return "", []
     lines = "\n".join(f"- {x['path']}" for x in items[:20])
-    return f"【本轮用户附加的文件，已写入工作区；请先按需读取并据此处理】\n{lines}", items
+    image_notes: list[str] = []
+    try:
+        from app.core.vision import IMAGE_EXTS, describe_image
+        from app.core.workspace import load_roots, resolve_in_roots
+    except Exception:  # noqa: BLE001
+        IMAGE_EXTS, describe_image, load_roots, resolve_in_roots = (), None, None, None  # type: ignore[assignment]
+    def _looks_image(x: dict) -> bool:
+        for s in (str(x.get("name", "")), str(x.get("path", ""))):
+            low = s.lower()
+            if any(low.endswith(ext) for ext in IMAGE_EXTS):
+                return True
+        return False
+
+    image_items = [x for x in items[:8] if _looks_image(x)] if IMAGE_EXTS else []
+    if image_items and describe_image is not None:
+        try:
+            _, roots = await load_roots()
+        except Exception:  # noqa: BLE001
+            roots = []
+        for x in image_items:
+            x["image"] = True
+            try:
+                target = resolve_in_roots(x["path"], roots, must_exist=True)
+            except Exception:  # noqa: BLE001
+                image_notes.append(f"- {x['path']}（图片，未能定位文件，无法读取画面）")
+                continue
+            desc = await describe_image(target)
+            if desc.get("available"):
+                x["vision"] = True
+                image_notes.append(f"- {x['path']}（图片，视觉模型描述：{desc['description']}）")
+            else:
+                image_notes.append(
+                    f"- {x['path']}（图片，未能识别画面内容：{desc.get('reason') or '视觉模型不可用'}。"
+                    "请如实告诉用户图片没能看清，并提示可在「设置 → 添加模型」添加视觉模型后再发图片）"
+                )
+    text = f"【本轮用户附加的文件，已写入工作区；请先按需读取并据此处理】\n{lines}"
+    if image_notes:
+        text += "\n图片附件的画面内容：\n" + "\n".join(image_notes)
+    return text, items
 
 
 def _sse(event: str, data: dict) -> str:
@@ -883,6 +928,9 @@ async def _stream_reply(
     force_budget: bool = False,
     ctx: RunContext | None = None,
     assistant_prompt: str | None = None,
+    picked_skills: list[str] | None = None,
+    picked_tools: list[str] | None = None,
+    quick: list[str] | None = None,
 ):
     ctx = ctx or RunContext(session_id=session_id)
     _ACTIVE.setdefault(session_id, ctx)
@@ -890,7 +938,7 @@ async def _stream_reply(
     started = time.perf_counter()
     run = AgentRun()
     error: str | None = None
-    attach_text, attach_items = _attachment_context(attachments)
+    attach_text, attach_items = await _attachment_context(attachments)
     if not content.strip() and attach_items:
         content = "请处理我上传的文件"
     try:
@@ -926,8 +974,34 @@ async def _stream_reply(
                     yield _sse("done", {"ok": False, "budget_paused": True})
                     return
 
+            # 输入框左侧面板里用户主动选择的技能 / 工具 / 快捷控制
+            picks_meta, picks_block, forced_tools, pick_flags = {}, "", [], set()
+            if assistant_prompt is None and (picked_skills or picked_tools or quick):
+                try:
+                    from app.api.tools import blocked_reason
+
+                    async def _is_blocked_tool(name: str) -> bool:
+                        return await blocked_reason(name, db) is not None
+
+                    picks_meta, picks_block, forced_tools, pick_flags = await selector.resolve_user_picks(
+                        db,
+                        skills=picked_skills or [],
+                        tools=picked_tools or [],
+                        quick=quick or [],
+                        blocked_check=_is_blocked_tool,
+                    )
+                except Exception:  # noqa: BLE001 —— 主动选择解析失败不影响正常对话
+                    picks_meta, picks_block, forced_tools, pick_flags = {}, "", [], set()
+                if "saver" in pick_flags:
+                    cfg = {**cfg, "saver_mode": True}
+
             complexity = governance.analyze_complexity(content)
-            user_meta = json.dumps({"attachments": attach_items}, ensure_ascii=False) if attach_items else None
+            user_meta_obj: dict = {}
+            if attach_items:
+                user_meta_obj["attachments"] = attach_items
+            if picks_meta:
+                user_meta_obj["picks"] = picks_meta
+            user_meta = json.dumps(user_meta_obj, ensure_ascii=False) if user_meta_obj else None
             db.add(Message(session_id=session_id, role="user", content=content, meta=user_meta))
             if session.title == "新对话":
                 session.title = content[:24] + ("…" if len(content) > 24 else "")
@@ -946,6 +1020,11 @@ async def _stream_reply(
             tool_names = await enabled_tool_names(db)
             if assistant_prompt is not None:
                 tool_names = [n for n in tool_names if n.startswith("setup_")]
+            else:
+                # 用户主动选的工具本轮临时可用（即使它平时关着；被系统阻断的已在解析时剔除）
+                for t in forced_tools:
+                    if t not in tool_names:
+                        tool_names.append(t)
             sources: list[dict] = []
             kb_text = ""
             if "kb_search" in tool_names and assistant_prompt is None:
@@ -965,11 +1044,13 @@ async def _stream_reply(
                     )
                 except Exception:  # noqa: BLE001 —— 预选失败不影响正常对话
                     selection, selection_block = {}, ""
-                if selection.get("tools"):
-                    # 只调整工具定义顺序（推荐在前），不减少可用工具
-                    tool_names = selector.order_tools(tool_names, selection["tools"])
+                prefer = list(forced_tools) + list(selection.get("tools") or [])
+                if prefer:
+                    # 只调整工具定义顺序（主动选 / 推荐在前），不减少可用工具
+                    tool_names = selector.order_tools(tool_names, prefer)
+            system_block = "\n\n".join(b for b in (picks_block, selection_block) if b)
             system_text = await _build_system_text(
-                session_id, target, tool_names, kb_injected=bool(kb_text), selection_block=selection_block
+                session_id, target, tool_names, kb_injected=bool(kb_text), selection_block=system_block
             )
             if assistant_prompt is not None:
                 system_text = assistant_prompt + "\n\n" + system_text
@@ -1140,7 +1221,16 @@ async def chat(session_id: str, body: ChatIn, db: AsyncSession = Depends(get_db)
     # 先占用再开始流，避免同一会话并发两条流互相覆盖上下文、消息交错
     _ACTIVE[session_id] = ctx
     return StreamingResponse(
-        _stream_reply(session_id, content, attachments=body.attachments, force_budget=body.force_budget, ctx=ctx),
+        _stream_reply(
+            session_id,
+            content,
+            attachments=body.attachments,
+            force_budget=body.force_budget,
+            ctx=ctx,
+            picked_skills=body.skills,
+            picked_tools=body.tools,
+            quick=body.quick,
+        ),
         media_type="text/event-stream",
         headers={
             "Cache-Control": "no-cache",

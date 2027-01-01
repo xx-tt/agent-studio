@@ -46,6 +46,7 @@ KIND_PRESETS: dict[str, list[dict[str, str]]] = {
         {"label": "DeepSeek（无向量模型，需换供应商）", "base_url": "https://api.deepseek.com/v1", "model": ""},
     ],
     "vision": [
+        {"label": "通义 qwen4-max（视觉/多模态）", "base_url": "https://dashscope.aliyuncs.com/compatible-mode/v1", "model": "qwen4-max"},
         {"label": "通义视觉 qwen-vl-max", "base_url": "https://dashscope.aliyuncs.com/compatible-mode/v1", "model": "qwen-vl-max"},
         {"label": "智谱 glm-4v-plus", "base_url": "https://open.bigmodel.cn/api/paas/v4", "model": "glm-4v-plus"},
         {"label": "混元 hunyuan-vision", "base_url": "https://api.hunyuan.cloud.tencent.com/v1", "model": "hunyuan-vision-latest"},

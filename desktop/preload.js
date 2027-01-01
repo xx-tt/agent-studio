@@ -11,5 +11,6 @@ contextBridge.exposeInMainWorld('agentRuntime', {
   platform: process.platform,
   openExternal: (url) => ipcRenderer.invoke('open-external', String(url || '')),
   showItem: (p) => ipcRenderer.invoke('show-item', String(p || '')),
-  openFile: (p) => ipcRenderer.invoke('open-file', String(p || ''))
+  openFile: (p) => ipcRenderer.invoke('open-file', String(p || '')),
+  screenSources: () => ipcRenderer.invoke('screen-sources')
 })

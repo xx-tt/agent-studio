@@ -20,6 +20,7 @@ from app.tools import (  # noqa: F401
     setup_tools,
     shell_tool,
     skill_tool,
+    vision_tool,
     web_search,
 )
 

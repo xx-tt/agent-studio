@@ -24,3 +24,5 @@ pywinauto>=0.6.8
 pyautogui>=0.9.54
 pyperclip>=1.9
 mcp>=1.2,<2
+opencv-python-headless>=5.1
+onnxruntime>=1.20

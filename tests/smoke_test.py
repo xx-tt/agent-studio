@@ -85,9 +85,12 @@ def parse_sse(lines):
             pass
 
 
-def stream_chat(client: httpx.Client, session_id: str, content: str, on_event=None, attachments=None):
+def stream_chat(client: httpx.Client, session_id: str, content: str, on_event=None, attachments=None, extra=None):
     events = []
-    with client.stream("POST", f"/api/sessions/{session_id}/chat", json={"content": content, "attachments": attachments or []}, timeout=90) as res:
+    body = {"content": content, "attachments": attachments or []}
+    if extra:
+        body.update(extra)
+    with client.stream("POST", f"/api/sessions/{session_id}/chat", json=body, timeout=90) as res:
         if res.status_code != 200:
             return res.status_code, events
         for ev, payload in parse_sse(res.iter_lines()):
@@ -289,6 +292,37 @@ def main() -> int:
         client.patch("/api/tools/calculator", json={"enabled": True})
         r = client.post("/api/tools/calculator/run", json={"args": {"expression": "1+1"}})
         check("开启后试跑计算器", r.status_code == 200 and r.json().get("ok") is True, r.text[:200])
+
+        # ---------------- 本地视觉工具：vision_emotion（表情识别，离线小模型接入） ----------------
+        tools_v = client.get("/api/tools").json()
+        vis_item = next((t for t in tools_v if t["name"] == "vision_emotion"), None)
+        check(
+            "视觉表情工具已注册且默认开启",
+            bool(vis_item) and vis_item.get("category") == "vision" and vis_item.get("enabled") is True,
+            str(vis_item)[:160],
+        )
+        uploads_dir = data_dir / "workspace" / "uploads"
+        uploads_dir.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(ROOT / "tests" / "assets" / "vision" / "happy.jpg", uploads_dir / "smoke_happy.jpg")
+        r = client.post("/api/tools/vision_emotion/run", json={"args": {"image": "uploads/smoke_happy.jpg", "save_annotated": True}})
+        try:
+            ve = json.loads(r.json().get("output") or "{}")
+        except Exception:
+            ve = {}
+        faces = (ve.get("data") or {}).get("faces") or []
+        check(
+            "表情识别：本地模型识别人脸为开心",
+            r.status_code == 200 and ve.get("ok") is True and len(faces) >= 1 and faces[0].get("emotion_cn") == "开心",
+            str(ve)[:220],
+        )
+        ann = (ve.get("data") or {}).get("annotated") or ""
+        check("表情识别：标注图保存到工作区", bool(ann) and (data_dir / "workspace" / ann).is_file(), ann)
+        r = client.post("/api/tools/vision_emotion/run", json={"args": {"image": "../../secret.key"}})
+        try:
+            ve2 = json.loads(r.json().get("output") or "{}")
+        except Exception:
+            ve2 = {}
+        check("表情识别：越界路径被拦截", ve2.get("ok") is False and ve2.get("code") == "path_denied", str(ve2)[:200])
         r = client.post("/api/tools/python_exec/run", json={"args": {"code": (
             "from pathlib import Path\n"
             "p = Path('uploads/_smoke_py_check.txt')\n"
@@ -942,6 +976,59 @@ def main() -> int:
               str(risk_aps)[:300])
         check("风险守卫：拒绝后未执行外发",
               any(x.get("code") == "risk_declined" for x in out_env), str(out_env)[:300])
+
+        # ---------------- 输入框「+」：主动选择技能/工具/快捷控制 + 截屏图片附件 ----------------
+        r = client.post("/api/sessions", json={"title": "主动选择测试"})
+        psid = r.json()["id"]
+        sk = client.post("/api/skills", json={
+            "name": "冒烟选择技能", "kind": "prompt",
+            "prompt": "先列出三个要点，再给出结论。",
+        })
+        pick_slug = sk.json().get("slug") if sk.status_code == 201 else ""
+        check("主动选择：准备待选技能", bool(pick_slug), sk.text[:160])
+        code, events = stream_chat(
+            client, psid, "主动选择验收",
+            extra={"skills": [pick_slug], "tools": ["calculator"], "quick": ["kb", "saver"]},
+        )
+        check("主动选择：对话正常完成", code == 200 and any(e == "done" for e, _ in events), str(events)[-200:])
+        last_req = json.loads(mock_log.read_text(encoding="utf-8").strip().splitlines()[-1])
+        sys_text = " ".join(str(m.get("content", "")) for m in last_req["messages"] if m.get("role") == "system")
+        check("主动选择：注入指定技能做法与选择块",
+              "【用户主动选择】" in sys_text and "按用户指定技能执行：冒烟选择技能" in sys_text
+              and "先列出三个要点" in sys_text and "先查本地知识库" in sys_text,
+              sys_text[:300])
+        check("主动选择：指定/快捷工具本轮可用",
+              "calculator" in last_req["tools"] and "kb_search" in last_req["tools"],
+              str(last_req.get("tools"))[:200])
+        rows = client.get(f"/api/sessions/{psid}/messages").json()
+        u = next((m for m in rows if m["role"] == "user"), {})
+        picks = u.get("picks") or {}
+        check("主动选择：写入消息记录",
+              any(s.get("name") == "冒烟选择技能" for s in picks.get("skills", []))
+              and any(t.get("name") == "calculator" for t in picks.get("tools", []))
+              and {q.get("id") for q in picks.get("quick", [])} == {"kb", "saver"},
+              str(picks)[:200])
+
+        png_bytes = bytes.fromhex(
+            "89504e470d0a1a0a0000000d4948445200000001000000010806000000"
+            "1f15c4890000000d49444154789c6360000002000100e221bc330000000049454e44ae426082"
+        )
+        up = client.post(
+            "/api/workspace/upload",
+            files={"file": ("shot_test.png", png_bytes, "image/png")},
+            data={"path": "uploads/shot_test.png"},
+        )
+        check("截屏：上传图片附件", up.status_code == 201, up.text[:160])
+        code, events = stream_chat(
+            client, psid, "看看这张图",
+            attachments=[{"path": "uploads/shot_test.png", "name": "shot_test.png"}],
+        )
+        check("截屏：图片附件对话正常完成", code == 200 and any(e == "done" for e, _ in events), str(events)[-200:])
+        last_req = json.loads(mock_log.read_text(encoding="utf-8").strip().splitlines()[-1])
+        sys_text = " ".join(str(m.get("content", "")) for m in last_req["messages"] if m.get("role") == "system")
+        check("截屏：无视觉模型时给出说明而不报错",
+              "图片附件的画面内容" in sys_text and ("尚未配置视觉模型" in sys_text or "未能识别画面内容" in sys_text),
+              sys_text[-260:])
 
         # ---------------- 结论 ----------------
         failed = [r for r in RESULTS if not r[1]]

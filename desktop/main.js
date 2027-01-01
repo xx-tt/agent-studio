@@ -46,7 +46,7 @@ if (process.env.ELECTRON_RUN_AS_NODE && process.versions && process.versions.ele
   process.exit(0)
 }
 
-const { app, BrowserWindow, Menu, dialog, ipcMain, shell, session, nativeTheme } = require('electron')
+const { app, BrowserWindow, Menu, dialog, ipcMain, shell, session, nativeTheme, desktopCapturer, screen } = require('electron')
 const { spawn } = require('node:child_process')
 const path = require('node:path')
 const fs = require('node:fs')
@@ -298,6 +298,45 @@ ipcMain.handle('open-external', (_event, url) => {
     return true
   }
   return false
+})
+
+// 输入框「截屏」：先隐藏本窗口再抓取屏幕/窗口缩略图，避免把应用自己截进去
+ipcMain.handle('screen-sources', async () => {
+  const win = mainWindow
+  const wasVisible = !!(win && !win.isDestroyed() && win.isVisible())
+  try {
+    if (wasVisible) win.hide()
+    await new Promise((r) => setTimeout(r, 260))
+    const display = screen.getPrimaryDisplay()
+    const baseW = Math.round(display.size.width * (display.scaleFactor || 1))
+    const baseH = Math.round(display.size.height * (display.scaleFactor || 1))
+    const w = Math.min(Math.max(baseW, 1280), 2560)
+    const h = Math.max(1, Math.round((w * baseH) / Math.max(1, baseW)))
+    const sources = await desktopCapturer.getSources({
+      types: ['screen', 'window'],
+      thumbnailSize: { width: w, height: h },
+      fetchWindowIcons: false
+    })
+    const ownTitle = win && !win.isDestroyed() ? (win.getTitle() || '') : ''
+    return sources
+      .filter((s) => s.thumbnail && !s.thumbnail.isEmpty())
+      .filter((s) => !ownTitle || s.name !== ownTitle)
+      .filter((s) => !String(s.id).startsWith('window:') || s.name)
+      .slice(0, 24)
+      .map((s) => ({
+        id: s.id,
+        name: s.name || '未命名窗口',
+        kind: String(s.id).startsWith('screen') ? 'screen' : 'window',
+        thumbnail: s.thumbnail.toDataURL()
+      }))
+  } catch (e) {
+    return []
+  } finally {
+    if (wasVisible && win && !win.isDestroyed()) {
+      win.show()
+      win.focus()
+    }
+  }
 })
 
 const gotLock = app.requestSingleInstanceLock()

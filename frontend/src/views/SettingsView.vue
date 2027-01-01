@@ -390,7 +390,7 @@ const PRESETS = [
   { label: '硅基流动向量', name: '硅基流动向量', base_url: SILICON, model: 'BAAI/bge-m3', group: 'embedding' },
   { label: '腾讯混元向量', name: '腾讯混元向量', base_url: HUNYUAN, model: 'hunyuan-embedding', group: 'embedding' },
   // 视觉模型
-  { label: '通义千问视觉', name: '通义千问视觉', base_url: QWEN, model: 'qwen3.5-plus', group: 'vision' },
+  { label: '通义千问 qwen4-max', name: '通义千问视觉', base_url: QWEN, model: 'qwen4-max', group: 'vision' },
   { label: '智谱 GLM 视觉', name: '智谱 GLM 视觉', base_url: GLM, model: 'glm-5v-turbo', group: 'vision' },
   { label: '腾讯混元视觉', name: '腾讯混元视觉', base_url: HUNYUAN, model: 'hunyuan-vision-latest', group: 'vision' },
   { label: '阶跃星辰视觉', name: '阶跃星辰视觉', base_url: 'https://api.stepfun.com/v1', model: 'step-3.7-flash', group: 'vision' }
