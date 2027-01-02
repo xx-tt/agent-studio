@@ -124,19 +124,51 @@ async def _describe_screenshot(png_path: Path) -> dict[str, Any]:
 # ---------------------------------------------------------------------------
 
 
-def _list_windows(pywinauto) -> list[dict[str, Any]]:
+def _process_name(pid: int) -> str:
+    """按 pid 取进程可执行文件名（如 notepad.exe）；失败返回空串。"""
+    if sys.platform != "win32" or not pid:
+        return ""
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        kernel32 = ctypes.windll.kernel32
+        kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+        kernel32.OpenProcess.restype = wintypes.HANDLE
+        kernel32.QueryFullProcessImageNameW.argtypes = [
+            wintypes.HANDLE, wintypes.DWORD, wintypes.LPWSTR, ctypes.POINTER(wintypes.DWORD)
+        ]
+        kernel32.QueryFullProcessImageNameW.restype = wintypes.BOOL
+        kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+        handle = kernel32.OpenProcess(0x1000, False, int(pid))  # PROCESS_QUERY_LIMITED_INFORMATION
+        if not handle:
+            return ""
+        try:
+            buf = ctypes.create_unicode_buffer(1024)
+            size = wintypes.DWORD(len(buf))
+            if kernel32.QueryFullProcessImageNameW(handle, 0, buf, ctypes.byref(size)):
+                return Path(buf.value).name
+            return ""
+        finally:
+            kernel32.CloseHandle(handle)
+    except Exception:  # noqa: BLE001
+        return ""
+
+
+def _list_windows(pywinauto, *, with_process: bool = False) -> list[dict[str, Any]]:
     out: list[dict[str, Any]] = []
     for w in pywinauto.Desktop(backend="uia").windows():
         try:
             rect = w.rectangle()
-            out.append(
-                {
-                    "title": (w.window_text() or "")[:80],
-                    "pid": w.process_id(),
-                    "rect": [rect.left, rect.top, rect.right, rect.bottom],
-                    "visible": bool(w.is_visible()),
-                }
-            )
+            item: dict[str, Any] = {
+                "title": (w.window_text() or "")[:80],
+                "pid": w.process_id(),
+                "rect": [rect.left, rect.top, rect.right, rect.bottom],
+                "visible": bool(w.is_visible()),
+            }
+            if with_process:
+                item["process"] = _process_name(w.process_id())
+            out.append(item)
         except Exception:  # noqa: BLE001
             continue
     return out

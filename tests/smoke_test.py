@@ -770,6 +770,64 @@ def main() -> int:
         for n in desktop_names:
             client.patch(f"/api/tools/{n}", json={"enabled": False})
 
+        # ---------------- 应用启动 app_launch（M1 最小闭环：启动 → 等窗口就绪 → 返回标题） ----------------
+        tools_al = client.get("/api/tools").json()
+        al_item = next((t for t in tools_al if t["name"] == "app_launch"), None)
+        check(
+            "app_launch 已注册且默认关闭",
+            bool(al_item) and al_item.get("category") == "desktop" and al_item.get("enabled") is False,
+            str(al_item)[:180],
+        )
+        r = client.patch("/api/tools/app_launch", json={"enabled": True})
+        check("app_launch 开关打开", r.status_code == 200 and r.json().get("enabled") is True)
+        r = client.post("/api/tools/app_launch/run", json={"args": {"target": "notepad"}})
+        try:
+            body_al = r.json()
+        except Exception:
+            body_al = {}
+        try:
+            run_al = json.loads(body_al.get("output") or "{}")
+        except Exception:
+            run_al = {}
+        check(
+            "app_launch 试跑无会话返回 no_session",
+            r.status_code == 200 and body_al.get("ok") is False and run_al.get("code") == "no_session",
+            f"{r.status_code} {str(body_al)[:160]}",
+        )
+        code, events = stream_chat(client, sid, "应用启动验收")
+        al_envs = [_env(p) for e, p in events if e == "tool_result" and p.get("name") == "app_launch"]
+        launch_env = al_envs[0] if len(al_envs) > 0 else {}
+        missing_env = al_envs[1] if len(al_envs) > 1 else {}
+        badurl_env = al_envs[2] if len(al_envs) > 2 else {}
+        launch_title = str(launch_env.get("data", {}).get("window_title", ""))
+        check(
+            "app_launch 启动记事本并等到窗口",
+            launch_env.get("ok") is True
+            and launch_env.get("data", {}).get("window_found") is True
+            and ("记事本" in launch_title or "notepad" in launch_title.lower()),
+            str(launch_env)[:260],
+        )
+        check(
+            "app_launch 不存在的应用返回 app_not_found",
+            missing_env.get("ok") is False and missing_env.get("code") == "app_not_found",
+            str(missing_env)[:220],
+        )
+        check(
+            "app_launch 非浏览器带 url 返回 invalid_args",
+            badurl_env.get("ok") is False and badurl_env.get("code") == "invalid_args",
+            str(badurl_env)[:200],
+        )
+        audit_al = client.get("/api/audit?tool=app_launch").json()
+        check("app_launch 写审计", any(a.get("tool") == "app_launch" for a in audit_al), str(audit_al)[:160])
+        # 关闭测试窗口/进程，避免残留
+        for pid in (launch_env.get("data", {}).get("window_pid"), launch_env.get("data", {}).get("pid")):
+            if pid:
+                try:
+                    subprocess.run(["taskkill", "/PID", str(pid), "/T", "/F"], capture_output=True, timeout=15)
+                except Exception:
+                    pass
+        client.patch("/api/tools/app_launch", json={"enabled": False})
+
         # ---------------- MCP（stdio server：注册 → 连接发现 → 审批闸门 → 信任后试跑 → 停用删除） ----------------
         r = client.post(
             "/api/mcp/servers",
