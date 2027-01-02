@@ -53,6 +53,7 @@ _TOOL_ROLES: dict[str, str] = {
     "kb_search": "在本地知识库中检索原文片段，返回带编号的来源（引用时标注 [编号]）",
     "load_skill": "按名称或 slug 读取提示词技能的完整做法（或代码技能用法），只读；需要某个技能的具体做法时调用",
     "vision_emotion": "本地小模型识别人脸表情（7 类 + 置信度 + 框），离线快速；用户问照片里人的情绪/表情时调用",
+    "task_verify": "只读验证一步操作是否真的生效（窗口标题 / 浏览器地址 / UIA 元素 / 截图变化），返回 verified、reason 与观测",
     "pii_scan": "扫描文本或工作区文件里的身份证、手机号、邮箱、银行卡与密钥，返回脱敏后的命中摘要",
     "risk_assess": "预评估一次工具调用是否存在危险操作、越权越界、个人信息泄露或外发风险，不执行该工具",
 }
@@ -230,6 +231,8 @@ def build_system_prompt(
             desktop_rules.append("· 当前未开启 desktop_screenshot：只能靠元素树文本感知，无法看到画面内容。")
         if "desktop_ui_tree" not in desktop_tools:
             desktop_rules.append("· 当前未开启 desktop_ui_tree：只能靠截屏描述与归一化坐标，精准度较低，动作后务必截屏验证。")
+        if "task_verify" in tools:
+            desktop_rules.append("· 动作完成后优先调用 task_verify 用明确判据确认是否生效（窗口标题 / 地址 / 元素 / 截图变化）；返回 verified=false 说明这一步没生效，应重试或换做法，不要声称已完成。")
         sections.append("\n".join(desktop_rules))
 
     if "vision_emotion" in tools:
