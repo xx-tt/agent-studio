@@ -475,9 +475,9 @@
               />
               <div v-else-if="approvalBrief(item.ap)" class="approval-brief">
                 <AppIcon name="file" :stroke-width="1.8" />
-                <span>{{ approvalBrief(item.ap) }}</span>
+                <span :title="approvalBrief(item.ap)">{{ approvalBrief(item.ap) }}</span>
               </div>
-              <details v-if="item.ap.payload.diff || item.ap.kind === 'plan' || riskPreview(item.ap)" class="approval-more">
+              <details v-if="item.ap.payload.diff || item.ap.kind === 'plan' || riskPreview(item.ap) || item.ap.payload.how" class="approval-more">
                 <summary>查看详情</summary>
                 <div v-if="item.ap.payload.diff" class="diff-view">
                   <div v-for="(line, i) in diffLines(item.ap.payload.diff)" :key="i" class="diff-line" :class="line.cls">{{ line.text || ' ' }}</div>
@@ -485,6 +485,7 @@
                 <div v-if="item.ap.kind === 'plan'" class="approval-plan-detail">
                   <div v-for="(s, i) in item.ap.editSteps" :key="i" class="approval-plan-step">{{ i + 1 }}. {{ s.text }}</div>
                 </div>
+                <div v-if="item.ap.payload.how" class="approval-how mono">{{ item.ap.payload.how }}</div>
                 <div v-if="riskPreview(item.ap)" class="risk-preview">{{ riskPreview(item.ap) }}</div>
               </details>
               <div v-if="item.ap.error" class="approval-error">{{ item.ap.error }}</div>
@@ -1023,6 +1024,7 @@ function approvalBrief(ap) {
   if (p.src && p.dst) return `${p.src} → ${p.dst}`
   if (p.path) return p.size_before != null ? `${p.path}（${formatSize(p.size_before)} → ${formatSize(p.size_after)}）` : p.path
   if (p.url || p.host) return p.url || p.host
+  if (p.how) return p.how
   return p.detail || p.note || ''
 }
 function riskInfo(ap) {

@@ -2656,6 +2656,31 @@ textarea.approval-input {
   color: var(--text-3);
 }
 
+/* 启动应用 / 执行验证结果块里的小补充 */
+.res-chip-url {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  display: inline-block;
+  line-height: 1.7;
+}
+.res-url-copy {
+  display: inline-flex;
+  align-items: center;
+  margin-left: -4px;
+}
+.res-url-copy .copy-btn.mini {
+  width: 20px;
+  height: 20px;
+  box-shadow: none;
+}
+.res-verify-reason {
+  font-size: 12.5px;
+  color: var(--text-2);
+  line-height: 1.55;
+  word-break: break-word;
+}
+
 .res-hit {
   display: flex;
   flex-direction: column;
@@ -8432,6 +8457,20 @@ html[data-mode="novice"] .advanced-only {
 }
 .approval-more .diff-view {
   margin-top: 6px;
+}
+/* 高风险启动（app_launch）要执行的完整命令行：详情里可换行看全 */
+.approval-how {
+  margin-top: 6px;
+  padding: 6px 8px;
+  border-radius: 6px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  font-size: 11px;
+  color: var(--text-2);
+  white-space: pre-wrap;
+  word-break: break-all;
+  max-height: 140px;
+  overflow: auto;
 }
 .approval-plan-detail {
   margin-top: 6px;
