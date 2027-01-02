@@ -21,7 +21,7 @@ _DEPS_INSTALL = "pip install pywinauto pyautogui pyperclip"
 
 class TaskVerifyArgs(BaseModel):
     kind: Literal["window_title_contains", "url_contains", "ui_contains", "screenshot_changed", "none"] = Field(
-        description="判据类型：window_title_contains 可见窗口标题含 value；url_contains 浏览器地址含 value；ui_contains 指定窗口的 UIA 元素名含 value；screenshot_changed 画面相对基线（或相邻采样）变化 ≥1%；none 不判定（按执行成功处理）"
+        description="判据类型：window_title_contains 可见窗口标题含 value；url_contains 浏览器地址含 value；ui_contains 指定窗口的 UIA 元素名称或 Value（输入框文本）含 value；screenshot_changed 画面相对基线（或相邻采样）变化 ≥1%；none 不判定（按执行成功处理）"
     )
     value: str = Field(
         default="",
@@ -96,7 +96,7 @@ register(
         description=(
             "验证一步操作是否真的生效（只读，不动键鼠、不弹审批）：支持判据 kind=window_title_contains"
             "（可见窗口标题含 value，可带 window 限定窗口）、url_contains（当前浏览器地址含 value）、"
-            "ui_contains（目标窗口的 UIA 元素名含 value，需 window 指定窗口）、screenshot_changed"
+            "ui_contains（目标窗口的 UIA 元素名称或 Value（输入框文本）含 value，需 window 指定窗口）、screenshot_changed"
             "（屏幕相对基线截图或相邻采样变化 ≥1%，baseline 传 desktop_screenshot 返回的 data.path）、none。"
             "每一步执行完用它验证是否生效；失败（code=verify_failed）说明这一步没生效，应重试或换做法/重新规划，不要声称已完成。"
             "成功时 data.verified=true，失败时 data.verified=false 且 data.reason / data.observed 给出观测。"

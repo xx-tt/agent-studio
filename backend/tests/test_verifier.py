@@ -164,6 +164,38 @@ async def main() -> int:
     )
     check("5d ui_contains 注入纯列表也支持", r_ui4.verified is True and r_ui4.observed.get("matched") == "文本编辑器", _dumps(r_ui4))
 
+    # ---------------- 5e/5f ui_contains 同时匹配元素 Value（M3.1） ----------------
+    vnodes = {
+        "window": "无标题 - Notepad",
+        "nodes": [
+            {"name": "文本编辑器", "value": "你好，世界"},
+            {"name": "保存按钮", "value": "保存草稿"},
+        ],
+    }
+    r_val = await verify_condition(
+        "ui_contains", "你好", window="Notepad", timeout=0, sources={"ui_nodes": lambda w: vnodes}
+    )
+    check(
+        "5e ui_contains 名称都不含、仅 Value 含 → verified=true 且 matched_field=value",
+        r_val.verified is True
+        and r_val.channel == "uia"
+        and r_val.observed.get("matched_field") == "value"
+        and r_val.observed.get("matched") == "你好，世界"
+        and "（value）" in r_val.reason,
+        _dumps(r_val),
+    )
+    r_pri = await verify_condition(
+        "ui_contains", "保存", window="Notepad", timeout=0, sources={"ui_nodes": lambda w: vnodes}
+    )
+    check(
+        "5f ui_contains 名称与 Value 同时含 → 优先命中名称（matched_field=name）",
+        r_pri.verified is True
+        and r_pri.observed.get("matched_field") == "name"
+        and r_pri.observed.get("matched") == "保存按钮"
+        and "（name）" in r_pri.reason,
+        _dumps(r_pri),
+    )
+
     # ---------------- 6 url_contains ----------------
     from app.tools import browser_tool  # noqa: E402
 

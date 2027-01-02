@@ -210,8 +210,34 @@ def _visible_window(w) -> bool:
         return False
 
 
-def _collect_tree(win, max_depth: int, max_nodes: int) -> list[dict[str, Any]]:
-    """广度优先收集 UIA 元素，避免 descendants() 在深层卡死。"""
+def _node_value(elem, info) -> str:
+    """取 UIA 元素的 Value（输入框 / 文档里的文本），取不到返回空串；最多 200 字。
+
+    优先 element_info.value（legacy 后端可能抛异常），失败再试 ValuePattern 的 get_value()（仅部分控件有）。
+    """
+    val = ""
+    try:
+        raw = getattr(info, "value", "")
+        if raw is not None:
+            val = str(raw)
+    except Exception:  # noqa: BLE001
+        val = ""
+    if not val:
+        try:
+            raw = elem.get_value()
+            if raw is not None:
+                val = str(raw)
+        except Exception:  # noqa: BLE001
+            val = ""
+    return val[:200]
+
+
+def _collect_tree(win, max_depth: int, max_nodes: int, *, with_values: bool = False) -> list[dict[str, Any]]:
+    """广度优先收集 UIA 元素，避免 descendants() 在深层卡死。
+
+    with_values=True 时每个节点额外带 "value"（元素 Value / 输入框文本，≤200 字）；
+    默认 False 保持原有输出结构不变（desktop_ui_tree 工具不暴露 value）。
+    """
     from collections import deque
 
     out: list[dict[str, Any]] = []
@@ -227,16 +253,17 @@ def _collect_tree(win, max_depth: int, max_nodes: int) -> list[dict[str, Any]]:
             ctype = str(info.control_type or "")
             if rect.width() <= 0 or rect.height() <= 0:
                 continue
-            out.append(
-                {
-                    "ref": f"n{len(out) + 1}",
-                    "type": ctype,
-                    "name": name,
-                    "rect": [rect.left, rect.top, rect.right, rect.bottom],
-                    "enabled": bool(info.enabled) if info.enabled is not None else True,
-                    "depth": depth,
-                }
-            )
+            node: dict[str, Any] = {
+                "ref": f"n{len(out) + 1}",
+                "type": ctype,
+                "name": name,
+                "rect": [rect.left, rect.top, rect.right, rect.bottom],
+                "enabled": bool(info.enabled) if info.enabled is not None else True,
+                "depth": depth,
+            }
+            if with_values:
+                node["value"] = _node_value(elem, info)
+            out.append(node)
         except Exception:  # noqa: BLE001
             continue
         try:

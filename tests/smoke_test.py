@@ -939,6 +939,61 @@ def main() -> int:
                 pass
         check("任务规划器可离线导入与解析（M2 锚点）", _tp_ok, _tp_detail)
 
+        # ---------------- 分层感知路由 M4 离线锚点（不碰真实桌面、不调 VLM） ----------------
+        _pr_ok = False
+        _pr_detail = ""
+        sys.path.insert(0, str(BACKEND))
+        try:
+            import asyncio as _asyncio
+
+            from app.core.perception_router import clear_log as _pr_clear
+            from app.core.perception_router import get_log as _pr_get_log
+            from app.core.perception_router import perceive as _pr_perceive
+            from app.core.perception_router import plan_channels as _pr_plan
+
+            _chain, _why = _pr_plan("看看浏览器页面有没有进 GitHub")
+            _vlm_calls = {"n": 0}
+
+            def _fake_vlm(q, p):
+                _vlm_calls["n"] += 1
+                return True, "假 VLM 描述", {"description": "假 VLM 描述"}
+
+            _dec = _asyncio.run(
+                _pr_perceive(
+                    "确认记事本是否打开",
+                    window="记事本",
+                    sources={
+                        "titles": lambda: [{"title": "无标题 - 记事本", "process": "notepad.exe", "visible": True}],
+                        "ui_nodes": lambda w: {"window": "无标题 - 记事本", "nodes": [{"name": "文本编辑器", "value": ""}]},
+                        "current_url": lambda w: "",
+                        "vlm": _fake_vlm,
+                    },
+                )
+            )
+            _logs_ok = len(_pr_get_log(5)) >= 1
+            _pr_clear()
+            _pr_ok = (
+                bool(_chain)
+                and _chain[0] == "browser"
+                and _dec.channel == "os"
+                and _dec.channel != "none"
+                and _vlm_calls["n"] == 0
+                and _dec.vlm_called is False
+                and _logs_ok
+            )
+            _pr_detail = (
+                f"chain={_chain} channel={_dec.channel} tried={[(s.channel, s.ok) for s in _dec.tried]} "
+                f"vlm_calls={_vlm_calls['n']}"
+            )
+        except Exception as _exc:  # noqa: BLE001
+            _pr_detail = f"{type(_exc).__name__}: {_exc}"
+        finally:
+            try:
+                sys.path.remove(str(BACKEND))
+            except ValueError:
+                pass
+        check("分层感知路由可离线导入与感知（M4 锚点）", _pr_ok, _pr_detail)
+
         # ---------------- 执行验证器 task_verify（M3：真机验证窗口标题 / UIA 元素 + 审计） ----------------
         tools_tv = client.get("/api/tools").json()
         tv_item = next((t for t in tools_tv if t["name"] == "task_verify"), None)
