@@ -432,8 +432,9 @@ _TASK_RULES: tuple[dict[str, Any], ...] = (
         "triggers": (
             ("桌面", 5), ("屏幕", 3), ("窗口", 3), ("鼠标", 4), ("键盘", 4), ("点击", 2),
             ("打开软件", 4), ("操作应用", 3), ("截屏", 3), ("启动", 4), ("打开浏览器", 4),
+            ("验证", 2), ("确认是否", 3), ("是否成功", 3),
         ),
-        "tools": ("desktop_screenshot", "desktop_ui_tree", "desktop_window", "desktop_input", "app_launch"),
+        "tools": ("desktop_screenshot", "desktop_ui_tree", "desktop_window", "desktop_input", "app_launch", "task_verify"),
     },
     {
         "id": "vision_local",

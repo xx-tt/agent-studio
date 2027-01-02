@@ -939,6 +939,78 @@ def main() -> int:
                 pass
         check("任务规划器可离线导入与解析（M2 锚点）", _tp_ok, _tp_detail)
 
+        # ---------------- 执行验证器 task_verify（M3：真机验证窗口标题 / UIA 元素 + 审计） ----------------
+        tools_tv = client.get("/api/tools").json()
+        tv_item = next((t for t in tools_tv if t["name"] == "task_verify"), None)
+        check(
+            "task_verify 已注册且只读默认开启",
+            bool(tv_item)
+            and tv_item.get("category") == "desktop"
+            and tv_item.get("danger") is False
+            and tv_item.get("default_enabled") is True
+            and tv_item.get("enabled") is True,
+            str(tv_item)[:240],
+        )
+        for n in ("app_launch", "desktop_ui_tree"):
+            client.patch(f"/api/tools/{n}", json={"enabled": True})
+
+        # 一轮内：app_launch 启动记事本 → desktop_ui_tree 读真实元素树 → 用实测标题关键词/元素名调 task_verify
+        code_v, events_v = stream_chat(client, sid, "执行验证验收")
+        v_results = [(_env(p), p) for e, p in events_v if e == "tool_result"]
+        launch_env2 = next((env for env, p in v_results if p.get("name") == "app_launch"), {})
+        tree_env2 = next((env for env, p in v_results if p.get("name") == "desktop_ui_tree"), {})
+        tree_elems = (tree_env2.get("data") or {}).get("elements") or []
+        elem_name = next((str(el.get("name", "")).strip() for el in tree_elems if str(el.get("name", "")).strip()), "")
+        win_title = str(
+            (tree_env2.get("data") or {}).get("window")
+            or (launch_env2.get("data") or {}).get("window_title")
+            or ""
+        )
+        tv_envs = [env for env, p in v_results if p.get("name") == "task_verify"]
+        tv_hit = tv_envs[0] if len(tv_envs) > 0 else {}
+        tv_miss = tv_envs[1] if len(tv_envs) > 1 else {}
+        tv_ui = tv_envs[2] if len(tv_envs) > 2 else {}
+        check(
+            "task_verify 窗口标题命中（用实测标题关键词）",
+            tv_hit.get("ok") is True
+            and (tv_hit.get("data") or {}).get("verified") is True
+            and (tv_hit.get("data") or {}).get("channel") == "os"
+            and isinstance((tv_hit.get("data") or {}).get("observed"), dict),
+            f"{str(tv_hit)[:260]} title={win_title!r}",
+        )
+        check(
+            "task_verify 窗口标题不命中返回 verify_failed",
+            tv_miss.get("ok") is False
+            and tv_miss.get("code") == "verify_failed"
+            and (tv_miss.get("data") or {}).get("verified") is False,
+            str(tv_miss)[:260],
+        )
+        check(
+            "task_verify ui_contains 用实测元素名验证通过",
+            tv_ui.get("ok") is True
+            and (tv_ui.get("data") or {}).get("verified") is True
+            and (tv_ui.get("data") or {}).get("channel") == "uia"
+            and str(((tv_ui.get("data") or {}).get("observed") or {}).get("matched", "")).strip() == elem_name
+            and bool(elem_name),
+            f"{str(tv_ui)[:300]} elem={elem_name!r}",
+        )
+        audit_tv = client.get("/api/audit?tool=task_verify").json()
+        check(
+            "task_verify 写审计",
+            isinstance(audit_tv, list) and any(a.get("tool") == "task_verify" for a in audit_tv),
+            str(audit_tv)[:160],
+        )
+        # 清理记事本进程、恢复工具开关
+        for pid in ((launch_env2.get("data") or {}).get("window_pid"), (launch_env2.get("data") or {}).get("pid")):
+            if pid:
+                try:
+                    subprocess.run(["taskkill", "/PID", str(pid), "/T", "/F"], capture_output=True, timeout=15)
+                except Exception:
+                    pass
+        time.sleep(0.5)
+        for n in ("app_launch", "desktop_ui_tree"):
+            client.patch(f"/api/tools/{n}", json={"enabled": False})
+
         # ---------------- MCP（stdio server：注册 → 连接发现 → 审批闸门 → 信任后试跑 → 停用删除） ----------------
         r = client.post(
             "/api/mcp/servers",

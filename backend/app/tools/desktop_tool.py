@@ -186,11 +186,18 @@ def _pick_window(pywinauto, app: str):
             if key in title:
                 return w, ""
         for w in wins:
+            proc = ""
             try:
-                if key in (w.process_name() or "").lower():
-                    return w, ""
+                proc = w.process_name() or ""
             except Exception:  # noqa: BLE001
-                pass
+                proc = ""
+            if not proc:
+                try:
+                    proc = _process_name(w.process_id())
+                except Exception:  # noqa: BLE001
+                    proc = ""
+            if key in proc.lower():
+                return w, ""
         titles = [w.window_text() or "(无标题)" for w in wins[:10]]
         return None, f"没找到标题或进程包含「{app}」的窗口；当前可见窗口：{'；'.join(titles)}"
     return wins[0], ""

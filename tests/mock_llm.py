@@ -86,7 +86,37 @@ BUILDER_SEQ = [
 ]
 
 
-def plan_for(text: str, tools_after: int):
+def _tree_from_msgs(msgs):
+    """从上一轮 desktop_ui_tree 的工具结果里取窗口标题与第一个非空元素名（M3 冒烟用实测值，不写死）。"""
+    title_v, elem_v = "Notepad", ""
+    for m in reversed(msgs or []):
+        if not isinstance(m, dict) or m.get("role") != "tool":
+            continue
+        try:
+            env = json.loads(m.get("content") or "{}")
+        except Exception:
+            continue
+        data = env.get("data") if isinstance(env, dict) else None
+        if not isinstance(data, dict) or not isinstance(data.get("elements"), list):
+            continue
+        win = str(data.get("window") or "")
+        for el in data["elements"]:
+            nm = str((el or {}).get("name") or "").strip() if isinstance(el, dict) else ""
+            if nm:
+                elem_v = nm
+                break
+        low = win.lower()
+        if "notepad" in low:
+            title_v = "Notepad"
+        elif "记事本" in win:
+            title_v = "记事本"
+        elif win.strip():
+            title_v = win.strip()[:40]
+        break
+    return title_v, elem_v
+
+
+def plan_for(text: str, tools_after: int, msgs=None):
     t = text or ""
     if "风险守卫验收" in t:
         seq = [
@@ -184,6 +214,20 @@ def plan_for(text: str, tools_after: int):
             ("text", "写入流程结束，以上是工具返回的结果。"),
         ]
         return seq[min(tools_after, len(seq) - 1)]
+    if "执行验证验收" in t:
+        # M3：启动记事本 → 读真实 UIA 树 → 用实测的窗口标题关键词与元素名调用 task_verify（一轮内完成）
+        if tools_after == 0:
+            return ("tool", "app_launch", {"target": "notepad", "wait_seconds": 10})
+        if tools_after == 1:
+            return ("tool", "desktop_ui_tree", {"app": "Notepad"})
+        title_v, elem_v = _tree_from_msgs(msgs)
+        seq = [
+            ("tool", "task_verify", {"kind": "window_title_contains", "value": title_v, "timeout": 2.0}),
+            ("tool", "task_verify", {"kind": "window_title_contains", "value": "绝不存在的窗口标题XYZ", "timeout": 0.5}),
+            ("tool", "task_verify", {"kind": "ui_contains", "window": "Notepad", "value": elem_v, "timeout": 2.0}),
+            ("text", "执行验证验收完成。"),
+        ]
+        return seq[min(tools_after - 2, len(seq) - 1)]
     if "应用启动审批验收" in t:
         seq = [
             ("tool", "app_launch", {"target": r"C://Windows//System32//notepad.exe", "wait_seconds": 10}),
@@ -422,7 +466,7 @@ class H(BaseHTTPRequestHandler):
         if isinstance(text, list):
             text = " ".join(str(p.get("text", "")) for p in text if isinstance(p, dict))
         tools_after = sum(1 for m in msgs[last_user + 1:] if m.get("role") == "tool")
-        res = plan_for(text, tools_after)
+        res = plan_for(text, tools_after, msgs)
         kind = res[0]
         tool_name = res[1] if kind == 'tool' else None
         payload = res[2] if kind == 'tool' else res[1]
