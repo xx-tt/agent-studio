@@ -100,6 +100,30 @@ def stream_chat(client: httpx.Client, session_id: str, content: str, on_event=No
     return 200, events
 
 
+def win_pids(image_name: str) -> set[int]:
+    """按进程映像名查当前 PID 集合（Windows tasklist）；非 Windows 或失败返回空集。"""
+    if sys.platform != "win32":
+        return set()
+    try:
+        out = subprocess.run(
+            ["tasklist", "/FI", f"IMAGENAME eq {image_name}", "/FO", "CSV", "/NH"],
+            capture_output=True,
+            text=True,
+            timeout=15,
+        )
+    except Exception:
+        return set()
+    pids: set[int] = set()
+    for line in (out.stdout or "").splitlines():
+        parts = [x.strip().strip('"') for x in line.split('","')]
+        if len(parts) >= 2 and parts[0].lower() == image_name.lower():
+            try:
+                pids.add(int(parts[1]))
+            except ValueError:
+                pass
+    return pids
+
+
 def main() -> int:
     tmp = Path(tempfile.mkdtemp(prefix="agent_smoke_"))
     data_dir = tmp / "data"
@@ -799,6 +823,8 @@ def main() -> int:
         launch_env = al_envs[0] if len(al_envs) > 0 else {}
         missing_env = al_envs[1] if len(al_envs) > 1 else {}
         badurl_env = al_envs[2] if len(al_envs) > 2 else {}
+        cmd_env = al_envs[3] if len(al_envs) > 3 else {}
+        al_aps_low = [p for e, p in events if e == "approval" and p.get("kind") == "app_launch"]
         launch_title = str(launch_env.get("data", {}).get("window_title", ""))
         check(
             "app_launch 启动记事本并等到窗口",
@@ -806,6 +832,11 @@ def main() -> int:
             and launch_env.get("data", {}).get("window_found") is True
             and ("记事本" in launch_title or "notepad" in launch_title.lower()),
             str(launch_env)[:260],
+        )
+        check(
+            "app_launch 白名单别名启动不弹审批（low 自动放行）",
+            len(al_envs) == 4 and al_aps_low == [],
+            f"n={len(al_envs)} approvals={[p.get('kind') for e, p in events if e == 'approval']}",
         )
         check(
             "app_launch 不存在的应用返回 app_not_found",
@@ -817,6 +848,14 @@ def main() -> int:
             badurl_env.get("ok") is False and badurl_env.get("code") == "invalid_args",
             str(badurl_env)[:200],
         )
+        check(
+            "app_launch 命令行宿主 cmd 被拒且不弹卡",
+            cmd_env.get("ok") is False
+            and cmd_env.get("code") == "invalid_args"
+            and "shell_exec" in str(cmd_env.get("summary", ""))
+            and al_aps_low == [],
+            str(cmd_env)[:260],
+        )
         audit_al = client.get("/api/audit?tool=app_launch").json()
         check("app_launch 写审计", any(a.get("tool") == "app_launch" for a in audit_al), str(audit_al)[:160])
         # 关闭测试窗口/进程，避免残留
@@ -826,7 +865,79 @@ def main() -> int:
                     subprocess.run(["taskkill", "/PID", str(pid), "/T", "/F"], capture_output=True, timeout=15)
                 except Exception:
                     pass
+        time.sleep(0.6)
+        pids_before = win_pids("notepad.exe")
+
+        # 绝对路径启动 → risk=high 弹审批卡 → 测试里拒绝 → approval_denied 且不产生新进程
+        hi_aps: list[dict] = []
+
+        def on_al(ev, payload):
+            if ev != "approval":
+                return
+            hi_aps.append(payload)
+            ap_id = payload.get("id")
+            if ap_id:
+                with httpx.Client(base_url=base, timeout=30) as c2:
+                    c2.post(f"/api/approvals/{ap_id}", json={"decision": "reject"})
+
+        code_hi, events_hi = stream_chat(client, sid, "应用启动审批验收", on_event=on_al)
+        hi_envs = [_env(p) for e, p in events_hi if e == "tool_result" and p.get("name") == "app_launch"]
+        hi_env = hi_envs[0] if hi_envs else {}
+        al_aps_hi = [p for p in hi_aps if p.get("kind") == "app_launch"]
+        hi_payload = (al_aps_hi[0].get("payload") or {}) if al_aps_hi else {}
+        check(
+            "app_launch 绝对路径启动弹审批（risk=high）",
+            code_hi == 200
+            and len(al_aps_hi) == 1
+            and hi_payload.get("risk") == "high"
+            and "notepad.exe" in str(hi_payload.get("how", "")).lower(),
+            str(al_aps_hi)[:320],
+        )
+        check(
+            "app_launch 绝对路径启动被拒返回 approval_denied",
+            hi_env.get("ok") is False and hi_env.get("code") == "approval_denied",
+            str(hi_env)[:240],
+        )
+        pids_after = win_pids("notepad.exe")
+        check(
+            "app_launch 被拒绝后没有新记事本进程",
+            code_hi == 200 and all(p in pids_before for p in pids_after) and len(pids_after) <= len(pids_before),
+            f"before={sorted(pids_before)} after={sorted(pids_after)}",
+        )
         client.patch("/api/tools/app_launch", json={"enabled": False})
+
+        # ---------------- 任务规划器 M2 离线锚点（只测导入与解析，不调 LLM） ----------------
+        _tp_ok = False
+        _tp_detail = ""
+        sys.path.insert(0, str(BACKEND))
+        try:
+            from app.core.task_planner import fallback_plan as _fb_plan
+            from app.core.task_planner import parse_plan as _parse_plan
+
+            _p = _parse_plan(
+                '{"steps":[{"text":"打开记事本","tool":"app_launch","verify":{"kind":"window_title_contains","value":"记事本"}}]}',
+                ["app_launch"],
+            )
+            _fb = _fb_plan("打开记事本")
+            _tp_ok = (
+                len(_p.steps) == 1
+                and _p.steps[0].text == "打开记事本"
+                and _p.steps[0].tool == "app_launch"
+                and _p.steps[0].verify.kind == "window_title_contains"
+                and _p.steps[0].verify.value == "记事本"
+                and _p.source == "llm"
+                and _fb.source == "fallback"
+                and len(_fb.steps) == 1
+            )
+            _tp_detail = _p.model_dump_json()[:200]
+        except Exception as exc:  # noqa: BLE001
+            _tp_detail = f"{type(exc).__name__}: {exc}"
+        finally:
+            try:
+                sys.path.remove(str(BACKEND))
+            except ValueError:
+                pass
+        check("任务规划器可离线导入与解析（M2 锚点）", _tp_ok, _tp_detail)
 
         # ---------------- MCP（stdio server：注册 → 连接发现 → 审批闸门 → 信任后试跑 → 停用删除） ----------------
         r = client.post(

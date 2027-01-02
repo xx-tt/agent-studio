@@ -184,11 +184,18 @@ def plan_for(text: str, tools_after: int):
             ("text", "写入流程结束，以上是工具返回的结果。"),
         ]
         return seq[min(tools_after, len(seq) - 1)]
+    if "应用启动审批验收" in t:
+        seq = [
+            ("tool", "app_launch", {"target": r"C://Windows//System32//notepad.exe", "wait_seconds": 10}),
+            ("text", "应用启动审批验收完成。"),
+        ]
+        return seq[min(tools_after, len(seq) - 1)]
     if "应用启动验收" in t:
         seq = [
             ("tool", "app_launch", {"target": "notepad", "wait_seconds": 10}),
             ("tool", "app_launch", {"target": "no_such_app_acceptance_xyz"}),
             ("tool", "app_launch", {"target": "notepad", "url": "https://example.com"}),
+            ("tool", "app_launch", {"target": "cmd"}),
             ("text", "应用启动验收完成。"),
         ]
         return seq[min(tools_after, len(seq) - 1)]
