@@ -163,36 +163,37 @@ async def _verify_title(value: str, window: str, wait: float, sources: Any, done
 # ---------------------------------------------------------------------------
 
 
-def _ui_names(nodes: Any) -> list[str]:
-    out: list[str] = []
+def _norm_nodes(nodes: Any) -> list[dict[str, str]]:
+    """把注入或采集到的节点归一成 [{"name": str, "value": str}]（缺 value 键按空串处理）。"""
+    out: list[dict[str, str]] = []
     for n in nodes or []:
         if isinstance(n, str):
-            out.append(n)
+            out.append({"name": n, "value": ""})
         elif isinstance(n, dict):
-            out.append(str(n.get("name") or ""))
+            out.append({"name": str(n.get("name") or ""), "value": str(n.get("value") or "")})
     return out
 
 
 def _collect_ui_nodes(sources: Any, window: str) -> dict[str, Any]:
-    """返回 {"window": 窗口标题, "names": [元素 name...], "error": ""}。"""
+    """返回 {"window": 窗口标题, "nodes": [{"name","value"}...], "error": ""}。"""
     fn = _source(sources, "ui_nodes")
     if fn is not None:
         raw = fn(window)
         if isinstance(raw, dict):
             if raw.get("error"):
-                return {"window": str(raw.get("window") or ""), "names": [], "error": str(raw.get("error"))}
+                return {"window": str(raw.get("window") or ""), "nodes": [], "error": str(raw.get("error"))}
             nodes = raw.get("nodes")
             if nodes is None:
                 nodes = raw.get("elements") or []
-            return {"window": str(raw.get("window") or ""), "names": _ui_names(nodes), "error": ""}
-        return {"window": "", "names": _ui_names(raw), "error": ""}
+            return {"window": str(raw.get("window") or ""), "nodes": _norm_nodes(nodes), "error": ""}
+        return {"window": "", "nodes": _norm_nodes(raw), "error": ""}
 
     pyautogui, pywinauto = _require_desktop()
     from app.tools import desktop_tool
 
     win, err = desktop_tool._pick_window(pywinauto, window or "")
     if win is None:
-        return {"window": "", "names": [], "error": err or "当前没有可见的顶层窗口"}
+        return {"window": "", "nodes": [], "error": err or "当前没有可见的顶层窗口"}
     # 先截屏触发渲染，再读树（Electron 应用的无障碍树懒加载）
     try:
         pyautogui.screenshot()
@@ -204,10 +205,10 @@ def _collect_ui_nodes(sources: Any, window: str) -> dict[str, Any]:
     except Exception:  # noqa: BLE001
         pass
     try:
-        nodes = desktop_tool._collect_tree(win, max_depth=6, max_nodes=300)
+        nodes = desktop_tool._collect_tree(win, max_depth=6, max_nodes=300, with_values=True)
     except Exception as exc:  # noqa: BLE001
-        return {"window": title, "names": [], "error": f"{type(exc).__name__}: {str(exc)[:80]}"}
-    return {"window": title, "names": _ui_names(nodes), "error": ""}
+        return {"window": title, "nodes": [], "error": f"{type(exc).__name__}: {str(exc)[:80]}"}
+    return {"window": title, "nodes": _norm_nodes(nodes), "error": ""}
 
 
 async def _verify_ui(value: str, window: str, wait: float, sources: Any, done) -> VerifyResult:
@@ -219,22 +220,34 @@ async def _verify_ui(value: str, window: str, wait: float, sources: Any, done) -
             last = done(
                 False,
                 f"窗口未找到：{info['error'][:200]}",
-                {"window": info["window"] or window, "node_count": 0, "matched": ""},
+                {"window": info["window"] or window, "node_count": 0, "matched": "", "matched_field": ""},
             )
         else:
-            names = info["names"]
+            nodes = info["nodes"]
             matched = ""
-            for name in names:
-                if nv in _norm(name):
-                    matched = name
+            matched_field = ""
+            # 先比元素名称，再比元素 Value（输入框文本）
+            for n in nodes:
+                if nv in _norm(n["name"]):
+                    matched, matched_field = n["name"], "name"
                     break
+            if not matched:
+                for n in nodes:
+                    if n["value"] and nv in _norm(n["value"]):
+                        matched, matched_field = n["value"], "value"
+                        break
             label = (info["window"] or window or "目标窗口")[:40]
-            observed = {"window": info["window"] or window, "node_count": len(names), "matched": matched}
+            observed = {
+                "window": info["window"] or window,
+                "node_count": len(nodes),
+                "matched": matched,
+                "matched_field": matched_field,
+            }
             if matched:
-                return done(True, f"窗口「{label}」的元素中找到「{matched[:40]}」", observed)
+                return done(True, f"窗口「{label}」的元素中找到「{matched[:40]}」（{matched_field}）", observed)
             last = done(
                 False,
-                f"窗口「{label}」的 {len(names)} 个元素中没有名称包含「{value}」的",
+                f"窗口「{label}」的 {len(nodes)} 个元素中没有名称或内容包含「{value}」的",
                 observed,
             )
         if time.monotonic() >= deadline:
@@ -247,7 +260,7 @@ async def _verify_ui(value: str, window: str, wait: float, sources: Any, done) -
 # ---------------------------------------------------------------------------
 
 
-def _real_address_bar_url(window: str) -> tuple[str, str]:
+def read_address_bar_url(window: str) -> tuple[str, str]:
     """从可见浏览器窗口的地址栏 UIA 读当前 URL；返回 (url, 失败说明)。"""
     pyautogui, pywinauto = _require_desktop()
     from app.tools import desktop_tool
@@ -292,6 +305,10 @@ def _real_address_bar_url(window: str) -> tuple[str, str]:
     return "", "；".join(reasons[:3]) or "未找到可用的浏览器窗口"
 
 
+# 兼容旧名（内部/旧调用点仍可用）
+_real_address_bar_url = read_address_bar_url
+
+
 async def _collect_url(sources: Any, window: str) -> dict[str, Any]:
     """返回 {"url": str, "source": "headless"|"address_bar"|"", "tried": [说明]}。"""
     tried: list[str] = []
@@ -325,7 +342,7 @@ async def _collect_url(sources: Any, window: str) -> dict[str, Any]:
             return {"url": url, "source": "address_bar", "tried": tried}
         tried.append("地址栏未读到 URL")
         return {"url": "", "source": "", "tried": tried}
-    url, err = await asyncio.to_thread(_real_address_bar_url, window)
+    url, err = await asyncio.to_thread(read_address_bar_url, window)
     if url:
         return {"url": url, "source": "address_bar", "tried": tried}
     tried.append(f"地址栏：{err[:160]}")
