@@ -32,6 +32,26 @@ _MAX_ARGS = 30
 _SKIP_TITLES = {"", "任务栏", "program manager", "nvidia geforce overlay"}
 _BROWSER_EXES = {"msedge.exe", "chrome.exe", "firefox.exe"}
 
+# 命令行宿主黑名单：这些程序能间接执行任意命令，不允许经 app_launch 绕过 shell_exec 的独立审批
+_SHELL_HOSTS = frozenset(
+    {
+        "cmd.exe",
+        "powershell.exe",
+        "pwsh.exe",
+        "wscript.exe",
+        "cscript.exe",
+        "mshta.exe",
+        "regsvr32.exe",
+        "rundll32.exe",
+        "bash.exe",
+        "sh.exe",
+        "wsl.exe",
+        "python.exe",
+        "pythonw.exe",
+        "node.exe",
+    }
+)
+
 # 常用应用别名表：which 走 PATH；rel 为常见安装位置（相对 ProgramFiles / SystemRoot / LOCALAPPDATA 等）
 _ALIASES: dict[str, dict[str, Any]] = {
     "notepad": {
@@ -235,6 +255,18 @@ async def _tool_app_launch(args: AppLaunchArgs) -> str:
             data={"target": target},
         )
 
+    if exe.name.lower() in _SHELL_HOSTS:
+        msg = (
+            f"「{exe.name.lower()}」是命令行宿主，禁止通过 app_launch 启动；"
+            "请改用 shell_exec（有独立审批）"
+        )
+        await audit(ctx.session_id, "app_launch", "launch", target[:100], ok=False, summary=msg[:200])
+        return fail(
+            msg,
+            code="invalid_args",
+            data={"target": target, "resolved_path": str(exe), "shell_host": True},
+        )
+
     is_browser = bool(alias and alias.get("browser")) or exe.name.lower() in _BROWSER_EXES
     if url and not is_browser:
         return fail(f"url 参数只用于浏览器；「{target}」不是浏览器别名或浏览器可执行文件", code="invalid_args")
@@ -243,19 +275,21 @@ async def _tool_app_launch(args: AppLaunchArgs) -> str:
     display = (alias or {}).get("name") or exe.stem
     preview = " ".join(f'"{c}"' if " " in c else c for c in cmd)
 
+    # 安全分级：别名表命中且未带 args → 低风险自动放行；绝对路径/which 名/带 args → 高风险逐次确认（不记住）
+    risk = "low" if (alias is not None and not raw_args) else "high"
     dec = await ctx.ask(
         "app_launch",
         "启动应用",
         f"Agent 想启动 {display}" + (f" 并打开 {url}" if url else ""),
         payload={
             "permission": f"在桌面上启动程序：{display}",
-            "method": f"app_launch(target={target!r})",
+            "method": f"app_launch(target={target!r})" + (f" args={raw_args}" if raw_args else ""),
             "how": f"运行命令：{preview[:300]}",
             "next": "启动后轮询窗口列表，确认目标窗口出现并返回窗口标题",
-            "risk": "low",
+            "risk": risk,
         },
-        risk="low",
-        remember_key="app_launch",
+        risk=risk,
+        remember_key="app_launch" if risk == "low" else None,
     )
     if dec.get("decision") != "approve":
         await audit(ctx.session_id, "app_launch", "launch", target[:100], ok=False, summary="未执行：用户拒绝启动应用")
@@ -352,8 +386,10 @@ register(
         description=(
             "启动 Windows 桌面应用并等待目标窗口就绪：target 填别名（notepad / calc / explorer / msedge / chrome / firefox / mspaint）"
             "或可执行文件绝对路径；浏览器可用 url 直接打开 http/https 网址（如 msedge + https://github.com）。"
+            "白名单别名（不带 args）直接启动；其他路径或带命令行参数启动会先请用户逐次确认；"
+            "cmd / powershell / python 等命令行宿主会被直接拒绝（改用 shell_exec）。"
             "启动后轮询窗口列表，返回 pid、窗口标题与 window_found。只负责启动和等窗口，不做点击输入，也不关闭程序；"
-            "后续用 desktop_ui_tree / desktop_screenshot 感知界面。失败 code=app_not_found / launch_failed / window_timeout / invalid_args / deps_missing。"
+            "后续用 desktop_ui_tree / desktop_screenshot 感知界面。失败 code=app_not_found / launch_failed / window_timeout / invalid_args / approval_denied / deps_missing。"
         ),
         category="desktop",
         args_model=AppLaunchArgs,

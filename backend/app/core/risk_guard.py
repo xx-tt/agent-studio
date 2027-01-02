@@ -204,8 +204,12 @@ def _collection_text(value: Any, depth: int = 0) -> str:
     return ""
 
 
-async def _path_escape(args: dict[str, Any]) -> str:
-    """检查绝对路径参数是否越出授权目录白名单；相对路径视为工作区内路径。"""
+async def _path_escape(args: dict[str, Any], tool_name: str = "") -> str:
+    """检查绝对路径参数是否越出授权目录白名单；相对路径视为工作区内路径。
+
+    app_launch 的 target 是要启动的程序名/可执行文件路径，不是工作区文件路径；
+    它由工具自身校验（命令行宿主黑名单 + 非别名/带参数逐次确认），这里不做工作区越界硬拦截。
+    """
     from app.core.config import settings
     try:
         from app.core.workspace import load_roots
@@ -214,6 +218,8 @@ async def _path_escape(args: dict[str, Any]) -> str:
         # 白名单读取失败时退回默认工作区，绝不静默放行绝对路径检查
         roots = [settings.workspace_dir.resolve()]
     for key in PATH_ARG_KEYS:
+        if tool_name == "app_launch" and key == "target":
+            continue
         raw = args.get(key)
         if not isinstance(raw, str) or not raw.strip():
             continue
@@ -291,7 +297,7 @@ async def assess(tool_name: str, args: dict[str, Any]) -> RiskAssessment:
     args = args or {}
 
     # 1) 越权与越界访问（系统级硬拒绝）
-    escape = await _path_escape(args)
+    escape = await _path_escape(args, tool_name)
     if escape:
         a.hard_block = True
         a.level = "high"
