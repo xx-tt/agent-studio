@@ -199,6 +199,40 @@
         </div>
       </div>
 
+      <!-- 启动应用（app_launch） -->
+      <div v-if="tc.name === 'app_launch' && env.ok" class="res-block">
+        <div class="res-meta-line">
+          <span v-if="data.window_title" class="res-chip">窗口「{{ data.window_title }}」</span>
+          <span v-if="data.pid" class="res-chip">pid {{ data.pid }}</span>
+          <span v-if="data.elapsed_ms != null" class="res-chip">耗时 {{ fmtMs(data.elapsed_ms) }}</span>
+          <span v-if="data.url" class="res-chip res-chip-url">{{ data.url }}</span>
+          <span v-if="data.url" class="res-url-copy"><CopyButton :text="data.url" variant="mini" title="复制链接" /></span>
+          <span v-if="data.process" class="res-chip">进程 {{ data.process }}</span>
+          <span v-if="data.window_found === false" class="res-chip warn">未等到匹配窗口</span>
+        </div>
+        <div v-if="data.resolved_path" class="res-hint">程序：{{ data.resolved_path }}</div>
+      </div>
+
+      <!-- 执行验证（task_verify）：成功/失败都给出可读结论与观测 -->
+      <div v-if="tc.name === 'task_verify'" class="res-block">
+        <div class="res-meta-line">
+          <span class="res-chip" :class="data.verified === true ? 'ok' : 'warn'">{{ data.verified === true ? '验证通过' : '验证未通过' }}</span>
+          <span v-if="data.kind" class="res-chip">{{ data.kind }}</span>
+          <span v-if="verifyChannel" class="res-chip">{{ verifyChannel }}</span>
+          <span v-if="data.elapsed_ms != null" class="res-chip">耗时 {{ fmtMs(data.elapsed_ms) }}</span>
+        </div>
+        <div v-if="data.reason" class="res-verify-reason">{{ data.reason }}</div>
+        <div v-if="verifyObs" class="res-meta-line">
+          <span v-for="(t, i) in verifyObs.titles" :key="'vt' + i" class="res-chip">{{ t }}</span>
+          <span v-if="verifyObs.matched" class="res-chip">命中 {{ verifyObs.matched }}</span>
+          <span v-if="verifyObs.matched_title" class="res-chip">命中标题 {{ verifyObs.matched_title }}</span>
+          <span v-if="verifyObs.window" class="res-chip">窗口 {{ verifyObs.window }}</span>
+          <span v-if="verifyObs.changed != null" class="res-chip">变化 {{ verifyObs.changed }}</span>
+          <span v-if="verifyObs.url" class="res-chip res-chip-url">{{ verifyObs.url }}</span>
+          <span v-if="verifyObs.url" class="res-url-copy"><CopyButton :text="verifyObs.url" variant="mini" title="复制链接" /></span>
+        </div>
+      </div>
+
       <!-- 通用文本（python_exec / web_search / http_request / calculator 及旧格式） -->
       <div v-if="plainText" class="res-pre-wrap">
         <CopyButton :text="plainText" variant="mini" title="复制输出" />
@@ -274,6 +308,31 @@ const isPlan = computed(() => ['plan_task', 'update_plan'].includes(props.tc.nam
 
 const isRead = computed(() => props.tc.name === 'fs_read' && env.value && env.value.ok)
 const isBrowserTool = computed(() => String(props.tc.name || '').startsWith('browser_'))
+
+const verifyChannel = computed(() => {
+  const map = { os: '窗口', uia: '元素树', browser: '浏览器地址', screenshot: '截图' }
+  return map[data.value.channel] || ''
+})
+const verifyObs = computed(() => {
+  const o = data.value.observed
+  if (!o || typeof o !== 'object') return null
+  const ratio = typeof o.changed_ratio === 'number' && Number.isFinite(o.changed_ratio) ? o.changed_ratio : null
+  const out = {
+    titles: Array.isArray(o.titles) ? o.titles.filter((t) => t != null && String(t).trim()).slice(0, 5).map(String) : [],
+    matched: o.matched ? String(o.matched) : '',
+    matched_title: o.matched_title ? String(o.matched_title) : '',
+    window: o.window ? String(o.window) : '',
+    changed: ratio == null ? null : `${(ratio * 100).toFixed(2)}%`,
+    url: o.url ? String(o.url) : ''
+  }
+  const has = out.titles.length || out.matched || out.matched_title || out.window || out.changed != null || out.url
+  return has ? out : null
+})
+function fmtMs(ms) {
+  const n = Number(ms)
+  if (ms == null || !Number.isFinite(n)) return ''
+  return n >= 1000 ? `${(n / 1000).toFixed(2)} 秒` : `${Math.round(n)} ms`
+}
 
 const actionBusy = ref(false)
 const actionError = ref('')

@@ -32,6 +32,8 @@ export const TOOL_ICONS = {
   desktop_ui_tree: 'uiTree',
   desktop_input: 'mouse',
   desktop_window: 'appWindow',
+  app_launch: 'play',
+  task_verify: 'check',
   vision_emotion: 'eye'
 }
 
