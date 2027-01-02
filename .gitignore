@@ -9,3 +9,5 @@ releases/
 frontend/dist/
 __pycache__/
 *.pyc
+
+backend/eval_results/

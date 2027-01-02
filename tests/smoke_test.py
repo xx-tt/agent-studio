@@ -994,6 +994,72 @@ def main() -> int:
                 pass
         check("分层感知路由可离线导入与感知（M4 锚点）", _pr_ok, _pr_detail)
 
+        # ---------------- 闭环编排 M6 离线锚点（全部注入假依赖，不联网、不碰桌面） ----------------
+        _rt_ok = False
+        _rt_detail = ""
+        sys.path.insert(0, str(BACKEND))
+        try:
+            import asyncio as _asyncio_rt
+
+            from app.core.desktop_task_runner import RunReport as _RunReport
+            from app.core.desktop_task_runner import run_task as _run_task
+            from app.core.task_planner import PlannedStep as _PStep
+            from app.core.task_planner import StepVerify as _SVerify
+
+            class _FakePlan:
+                steps = [
+                    _PStep(
+                        text="打开记事本",
+                        tool="app_launch",
+                        args={"target": "notepad"},
+                        verify=_SVerify(kind="window_title_contains", value="Notepad"),
+                    )
+                ]
+                source = "llm"
+                goal = "打开记事本"
+                warnings = []
+                revision = None
+
+            async def _fake_plan(goal, available_tools, *, target=None, max_steps=10):
+                return _FakePlan()
+
+            async def _fake_perceive(question, *, step_text=""):
+                return {"channel": "os", "degraded": False, "vlm_called": False, "elapsed_ms": 3}
+
+            async def _fake_verify(kind, value):
+                return {"verified": True, "reason": "窗口命中 Notepad"}
+
+            async def _fake_runner(tool, args):
+                return json.dumps({"ok": True, "summary": "已启动记事本", "data": {}, "code": "", "error": "", "truncated": False}, ensure_ascii=False)
+
+            _rep = _asyncio_rt.run(
+                _run_task(
+                    "打开记事本",
+                    available_tools=["app_launch", "task_verify"],
+                    plan_fn=_fake_plan,
+                    perceive_fn=_fake_perceive,
+                    verify_fn=_fake_verify,
+                    tool_runner=_fake_runner,
+                )
+            )
+            _rt_ok = (
+                isinstance(_rep, _RunReport)
+                and _rep.success is True
+                and len(_rep.steps_trace) == 1
+                and _rep.steps_trace[0].action_ok is True
+                and _rep.steps_trace[0].verified is True
+                and _rep.steps_executed == 1
+            )
+            _rt_detail = f"success={_rep.success} steps={len(_rep.steps_trace)} reason={_rep.final_reason}"
+        except Exception as _exc:  # noqa: BLE001
+            _rt_detail = f"{type(_exc).__name__}: {_exc}"
+        finally:
+            try:
+                sys.path.remove(str(BACKEND))
+            except ValueError:
+                pass
+        check("闭环编排可离线导入并跑通 1 步（M6 锚点）", _rt_ok, _rt_detail)
+
         # ---------------- 执行验证器 task_verify（M3：真机验证窗口标题 / UIA 元素 + 审计） ----------------
         tools_tv = client.get("/api/tools").json()
         tv_item = next((t for t in tools_tv if t["name"] == "task_verify"), None)

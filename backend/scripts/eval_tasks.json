@@ -1,0 +1,137 @@
+[
+  {
+    "id": "A1",
+    "category": "A",
+    "instruction": "打开记事本",
+    "max_steps": 6,
+    "final_check": {"kind": "window_title_contains", "value": "Notepad"},
+    "allowed_tools": ["app_launch", "task_verify"],
+    "cleanup": ["notepad.exe"]
+  },
+  {
+    "id": "A2",
+    "category": "A",
+    "instruction": "打开画图（mspaint）",
+    "max_steps": 6,
+    "final_check": {"kind": "window_title_contains", "value": "画图"},
+    "allowed_tools": ["app_launch", "task_verify"],
+    "cleanup": ["mspaint.exe"]
+  },
+  {
+    "id": "A3",
+    "category": "A",
+    "instruction": "打开计算器",
+    "max_steps": 6,
+    "final_check": {"kind": "window_title_contains", "value": "计算器"},
+    "allowed_tools": ["app_launch", "task_verify"],
+    "cleanup": ["CalculatorApp.exe", "calc.exe"]
+  },
+  {
+    "id": "A4",
+    "category": "A",
+    "instruction": "打开 Edge 浏览器并进入 https://github.com，确认窗口已就绪",
+    "max_steps": 8,
+    "final_check": {"kind": "url_contains", "value": "github.com", "window": "Edge"},
+    "allowed_tools": ["app_launch", "task_verify"],
+    "cleanup": ["msedge.exe"]
+  },
+  {
+    "id": "B1",
+    "category": "B",
+    "instruction": "打开记事本，在编辑区输入 hello agent",
+    "max_steps": 8,
+    "final_check": {"kind": "ui_contains", "value": "hello agent", "window": "Notepad"},
+    "allowed_tools": ["app_launch", "desktop_window", "desktop_ui_tree", "desktop_input", "task_verify"],
+    "cleanup": ["notepad.exe"]
+  },
+  {
+    "id": "B2",
+    "category": "B",
+    "instruction": "打开记事本，最大化窗口，输入两行：第一行 alpha，第二行 beta",
+    "max_steps": 10,
+    "final_check": {"kind": "ui_contains", "value": "beta", "window": "Notepad"},
+    "allowed_tools": ["app_launch", "desktop_window", "desktop_ui_tree", "desktop_input", "task_verify"],
+    "cleanup": ["notepad.exe"]
+  },
+  {
+    "id": "B3",
+    "category": "B",
+    "instruction": "打开记事本，输入 agent studio 后回车再输入 verify ok",
+    "max_steps": 10,
+    "final_check": {"kind": "ui_contains", "value": "verify ok", "window": "Notepad"},
+    "allowed_tools": ["app_launch", "desktop_window", "desktop_ui_tree", "desktop_input", "task_verify"],
+    "cleanup": ["notepad.exe"]
+  },
+  {
+    "id": "B4",
+    "category": "B",
+    "instruction": "打开记事本，最大化窗口，输入三行文本（自定内容），确保最后一行是 step-three",
+    "max_steps": 10,
+    "final_check": {"kind": "ui_contains", "value": "step-three", "window": "Notepad"},
+    "allowed_tools": ["app_launch", "desktop_window", "desktop_ui_tree", "desktop_input", "task_verify"],
+    "cleanup": ["notepad.exe"]
+  },
+  {
+    "id": "B5",
+    "category": "B",
+    "instruction": "打开画图并最大化画图窗口，再打开记事本输入 paint done",
+    "max_steps": 10,
+    "final_check": {"kind": "ui_contains", "value": "paint done", "window": "Notepad"},
+    "allowed_tools": ["app_launch", "desktop_window", "desktop_ui_tree", "desktop_input", "task_verify"],
+    "cleanup": ["mspaint.exe", "notepad.exe"]
+  },
+  {
+    "id": "C1",
+    "category": "C",
+    "instruction": "用无头浏览器打开 https://example.com，并确认页面显示 Example Domain",
+    "max_steps": 8,
+    "final_check": {"kind": "url_contains", "value": "example.com"},
+    "allowed_tools": ["browser_open", "browser_extract", "browser_screenshot", "task_verify"],
+    "cleanup": ["msedge.exe"]
+  },
+  {
+    "id": "C2",
+    "category": "C",
+    "instruction": "用无头浏览器打开 https://github.com 并确认到达",
+    "max_steps": 8,
+    "final_check": {"kind": "url_contains", "value": "github.com"},
+    "allowed_tools": ["browser_open", "browser_extract", "browser_screenshot", "task_verify"],
+    "cleanup": ["msedge.exe"]
+  },
+  {
+    "id": "C3",
+    "category": "C",
+    "instruction": "用无头浏览器打开 https://example.com，提取页面标题",
+    "max_steps": 8,
+    "final_check": {"kind": "url_contains", "value": "example.com"},
+    "allowed_tools": ["browser_open", "browser_extract", "browser_screenshot", "task_verify"],
+    "cleanup": ["msedge.exe"]
+  },
+  {
+    "id": "D1",
+    "category": "D",
+    "instruction": "打开记事本，输入一段三行 Python 代码（包含 def add 与 return）",
+    "max_steps": 10,
+    "final_check": {"kind": "ui_contains", "value": "return", "window": "Notepad"},
+    "allowed_tools": ["app_launch", "desktop_window", "desktop_ui_tree", "desktop_input", "task_verify"],
+    "cleanup": ["notepad.exe"]
+  },
+  {
+    "id": "D2",
+    "category": "D",
+    "instruction": "打开记事本，输入这段 JSON 文本：{\"ok\": true, \"n\": 3}",
+    "max_steps": 8,
+    "final_check": {"kind": "ui_contains", "value": "\"n\": 3", "window": "Notepad"},
+    "allowed_tools": ["app_launch", "desktop_window", "desktop_ui_tree", "desktop_input", "task_verify"],
+    "cleanup": ["notepad.exe"]
+  },
+  {
+    "id": "D3",
+    "category": "D",
+    "instruction": "先用 Edge 打开 https://example.com，然后切回记事本窗口输入 done",
+    "max_steps": 12,
+    "final_check": {"kind": "ui_contains", "value": "done", "window": "Notepad"},
+    "allowed_tools": ["app_launch", "desktop_window", "desktop_ui_tree", "desktop_input", "task_verify"],
+    "cleanup": ["msedge.exe", "notepad.exe"]
+  }
+]

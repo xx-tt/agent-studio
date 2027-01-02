@@ -260,8 +260,32 @@ async def _verify_ui(value: str, window: str, wait: float, sources: Any, done) -
 # ---------------------------------------------------------------------------
 
 
+def _url_from_elements(elements: Any) -> str:
+    """从候选 UIA 元素里按「control_type=Edit 且 name 含地址栏关键词」找地址并取 Value。"""
+    for el in elements or []:
+        try:
+            info = el.element_info
+            ctype = str(info.control_type or "")
+            name = str(info.name or "")
+        except Exception:  # noqa: BLE001
+            continue
+        low = name.lower()
+        if ctype == "Edit" and any(k in low for k in _ADDRESS_BAR_NAMES):
+            try:
+                val = str(el.get_value() or "").strip()
+            except Exception:  # noqa: BLE001
+                val = ""
+            if val:
+                return val
+    return ""
+
+
 def read_address_bar_url(window: str) -> tuple[str, str]:
-    """从可见浏览器窗口的地址栏 UIA 读当前 URL；返回 (url, 失败说明)。"""
+    """从可见浏览器窗口的地址栏 UIA 读当前 URL；返回 (url, 失败说明)。
+
+    先只取 control_type="Edit" 的候选控件（冷启动时全量遍历 UIA 树可达数十秒），
+    拿不到再退回 Win.descendants() 全量遍历；两条路径都失败时错误文案保持不变。
+    """
     pyautogui, pywinauto = _require_desktop()
     from app.tools import desktop_tool
 
@@ -281,26 +305,24 @@ def read_address_bar_url(window: str) -> tuple[str, str]:
             pyautogui.screenshot()
         except Exception:  # noqa: BLE001
             pass
+        # ① 窄过滤：只取 Edit 控件
+        try:
+            edits = win.descendants(control_type="Edit")
+        except Exception:  # noqa: BLE001 —— 窄过滤不支持/失败时直接走全量
+            edits = None
+        if edits is not None:
+            val = _url_from_elements(edits)
+            if val:
+                return val, ""
+        # ② 退回全量遍历
         try:
             descendants = win.descendants()
         except Exception as exc:  # noqa: BLE001
             reasons.append(f"窗口「{key}」元素读取失败（{type(exc).__name__}）")
             continue
-        for el in descendants:
-            try:
-                info = el.element_info
-                ctype = str(info.control_type or "")
-                name = str(info.name or "")
-            except Exception:  # noqa: BLE001
-                continue
-            low = name.lower()
-            if ctype == "Edit" and any(k in low for k in _ADDRESS_BAR_NAMES):
-                try:
-                    val = str(el.get_value() or "").strip()
-                except Exception:  # noqa: BLE001
-                    val = ""
-                if val:
-                    return val, ""
+        val = _url_from_elements(descendants)
+        if val:
+            return val, ""
         reasons.append(f"窗口「{key}」未读到地址栏输入框的值")
     return "", "；".join(reasons[:3]) or "未找到可用的浏览器窗口"
 

@@ -205,15 +205,68 @@ def _pick_window(pywinauto, app: str):
 
 def _visible_window(w) -> bool:
     try:
-        return bool(w.is_visible()) and bool((w.window_text() or "").strip() or w.process_id())
+        if not w.is_visible():
+            return False
+        try:
+            rect = w.rectangle()
+            if rect.width() <= 0 or rect.height() <= 0:
+                # Win11 记事本等内容变更时会瞬时重建窗口，旧 wrapper 变成 0 尺寸残影；跳过
+                return False
+        except Exception:  # noqa: BLE001
+            return False
+        return bool((w.window_text() or "").strip() or w.process_id())
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def _force_foreground(win) -> bool:
+    """把顶层窗口切到前台并用 GetForegroundWindow 确认成功。
+
+    pywinauto 的 set_focus 走 UIA SetFocus，跨进程时常常只改焦点元素、不把窗口提到前台；
+    这里直接用 Win32 SetForegroundWindow，失败时 AttachThreadInput 挂接前台线程输入队列再试。
+    """
+    try:
+        import ctypes
+
+        info = getattr(win, "element_info", None)
+        hwnd = int(getattr(info, "handle", 0) or 0)
+        if not hwnd:
+            return False
+        user32 = ctypes.windll.user32
+        kernel32 = ctypes.windll.kernel32
+        try:
+            if user32.IsIconic(hwnd):
+                user32.ShowWindow(hwnd, 9)  # SW_RESTORE
+        except Exception:  # noqa: BLE001
+            pass
+        if user32.GetForegroundWindow() == hwnd:
+            return True
+        user32.SetForegroundWindow(hwnd)
+        if user32.GetForegroundWindow() == hwnd:
+            return True
+        fg = user32.GetForegroundWindow()
+        fg_tid = user32.GetWindowThreadProcessId(fg, None) if fg else 0
+        cur_tid = kernel32.GetCurrentThreadId()
+        attached = False
+        try:
+            if fg_tid and fg_tid != cur_tid:
+                attached = bool(user32.AttachThreadInput(cur_tid, fg_tid, True))
+            user32.BringWindowToTop(hwnd)
+            user32.SetForegroundWindow(hwnd)
+            return user32.GetForegroundWindow() == hwnd
+        finally:
+            if attached:
+                user32.AttachThreadInput(cur_tid, fg_tid, False)
     except Exception:  # noqa: BLE001
         return False
 
 
 def _node_value(elem, info) -> str:
-    """取 UIA 元素的 Value（输入框 / 文档里的文本），取不到返回空串；最多 200 字。
+    """取 UIA 元素的 Value（输入框 / 文档里的文本），取不到返回空串。
 
-    优先 element_info.value（legacy 后端可能抛异常），失败再试 ValuePattern 的 get_value()（仅部分控件有）。
+    优先 element_info.value（legacy 后端可能抛异常），失败再试 ValuePattern 的 get_value()；
+    记事本等 XAML 应用的编辑区是 Document 控件、没有 get_value，退回 window_text() 读全文
+    （M3.1 实测：Document 的 window_text 给出整篇正文，含换行）。普通控件截 200 字，Document 截 2000 字。
     """
     val = ""
     try:
@@ -222,6 +275,10 @@ def _node_value(elem, info) -> str:
             val = str(raw)
     except Exception:  # noqa: BLE001
         val = ""
+    try:
+        ctype = str(getattr(info, "control_type", "") or "")
+    except Exception:  # noqa: BLE001
+        ctype = ""
     if not val:
         try:
             raw = elem.get_value()
@@ -229,7 +286,15 @@ def _node_value(elem, info) -> str:
                 val = str(raw)
         except Exception:  # noqa: BLE001
             val = ""
-    return val[:200]
+    if not val and ctype in ("Document", "Edit"):
+        try:
+            raw = elem.window_text()
+            if raw:
+                val = str(raw)
+        except Exception:  # noqa: BLE001
+            val = ""
+    limit = 2000 if ctype == "Document" else 200
+    return val[:limit]
 
 
 def _collect_tree(win, max_depth: int, max_nodes: int, *, with_values: bool = False) -> list[dict[str, Any]]:
@@ -291,9 +356,9 @@ class UiTreeArgs(BaseModel):
 
 class InputArgs(BaseModel):
     action: Literal["click", "double_click", "right_click", "type", "key", "scroll"] = Field(
-        description="动作：click 单击；double_click 双击；right_click 右击；type 输入文本；key 按键；scroll 滚动"
+        description="动作：click 单击；double_click 双击；right_click 右击；type 输入文本（不给 ref/x/y 时在当前焦点输入）；key 按键（无需位置）；scroll 滚动"
     )
-    ref: str | None = Field(default=None, description="desktop_ui_tree 返回的元素编号（如 n7）；click 类动作优先用它定位")
+    ref: str | None = Field(default=None, description="desktop_ui_tree 返回的元素编号（如 n7）；click 类动作与 type 优先用它定位")
     tree_id: str | None = Field(default=None, description="ref 对应的树编号（desktop_ui_tree 返回的 tree_id）")
     x: float | None = Field(default=None, ge=0, le=1000, description="0-1000 归一化横坐标（主屏），ref 覆盖不到时兜底")
     y: float | None = Field(default=None, ge=0, le=1000, description="0-1000 归一化纵坐标（主屏）")
@@ -494,12 +559,17 @@ async def _tool_desktop_input(args: InputArgs) -> str:
     try:
         (px, target_desc, el) = _resolve_target(args)
     except ValueError as exc:
-        return fail(str(exc), code="invalid_args")
+        # type / key 不强制要求位置：未给 ref/x/y 时在当前焦点输入（key 本来就不需要位置）
+        if args.action in ("type", "key") and not args.ref and args.x is None and args.y is None:
+            px, target_desc, el = None, "当前焦点", None
+        else:
+            return fail(str(exc), code="invalid_args")
 
     if args.action == "type":
         if not args.text:
             return fail("type 动作需要 text 参数", code="invalid_args")
-        action_desc = f"在 {target_desc} 后输入文本：{args.text[:80]}{'…' if len(args.text) > 80 else ''}"
+        prefix = f"在 {target_desc} 后" if px is not None else "在当前焦点"
+        action_desc = f"{prefix}输入文本：{args.text[:80]}{'…' if len(args.text) > 80 else ''}"
         how = "经剪贴板粘贴（Ctrl+V），输入完成后恢复原剪贴板内容"
     elif args.action == "key":
         key = (args.key or "").strip().lower().replace("esc", "esc")
@@ -544,8 +614,9 @@ async def _tool_desktop_input(args: InputArgs) -> str:
             except Exception:  # noqa: BLE001
                 pass
             pyperclip.copy(args.text)
-            pyautogui.click(*px)
-            time.sleep(0.15)
+            if px is not None:
+                pyautogui.click(*px)
+                time.sleep(0.15)
             pyautogui.hotkey("ctrl", "v")
             time.sleep(0.1)
             try:
@@ -576,7 +647,7 @@ async def _tool_desktop_input(args: InputArgs) -> str:
     await audit(ctx.session_id, "desktop_input", args.action, action_desc[:80], summary=f"已执行：{action_desc[:60]}")
     return ok(
         f"已执行：{action_desc}。" + ("元素位置在动作后发生了变化，说明动作可能已生效。" if verification.get("moved") else "建议调用 desktop_screenshot 或 desktop_ui_tree 复核画面后再进行下一步。"),
-        {"action": args.action, "target": target_desc, "pixel": list(px), "verification": verification},
+        {"action": args.action, "target": target_desc, "pixel": (list(px) if px is not None else None), "verification": verification},
     )
 
 
@@ -616,9 +687,13 @@ async def _tool_desktop_window(args: WindowArgs) -> str:
         await audit(ctx.session_id, "desktop_window", args.action, title[:60], ok=False, summary="未执行：用户拒绝")
         return fail("用户拒绝了这个窗口操作。", code="approval_denied")
 
+    fg_ok: bool | None = None
     try:
         if args.action == "activate":
-            await asyncio.to_thread(lambda: (win.set_focus(), None)[1])
+            fg_ok = await asyncio.to_thread(_force_foreground, win)
+            if not fg_ok:
+                # 兜底再试一次 pywinauto 的 UIA SetFocus（少数窗口 SetForegroundWindow 被拒时仍可能生效）
+                await asyncio.to_thread(lambda: (win.set_focus(), None)[1])
         elif args.action == "minimize":
             await asyncio.to_thread(win.minimize)
         elif args.action == "maximize":
@@ -628,7 +703,13 @@ async def _tool_desktop_window(args: WindowArgs) -> str:
     except Exception as exc:  # noqa: BLE001
         return fail(f"窗口操作失败：{type(exc).__name__}: {str(exc)[:200]}", code="window_failed")
     await audit(ctx.session_id, "desktop_window", args.action, title[:60], summary=f"已{label}窗口「{title[:40]}」")
-    return ok(f"已把窗口「{title[:40]}」{label}", {"window": title, "action": args.action})
+    data: dict[str, Any] = {"window": title, "action": args.action}
+    if fg_ok is not None:
+        data["foreground"] = bool(fg_ok)
+    summary = f"已把窗口「{title[:40]}」{label}"
+    if args.action == "activate" and fg_ok is False:
+        summary += "（未能确认切到前台：可能有置顶/全屏窗口遮挡，可稍后重试）"
+    return ok(summary, data)
 
 
 # ---------------------------------------------------------------------------
