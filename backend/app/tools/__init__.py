@@ -4,6 +4,7 @@ from app.tools import base  # noqa: F401
 
 # 导入即注册内置工具
 from app.tools import (  # noqa: F401
+    app_launch_tool,
     app_tools,
     artifact_tool,
     browser_tool,

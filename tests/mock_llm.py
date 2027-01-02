@@ -184,6 +184,14 @@ def plan_for(text: str, tools_after: int):
             ("text", "写入流程结束，以上是工具返回的结果。"),
         ]
         return seq[min(tools_after, len(seq) - 1)]
+    if "应用启动验收" in t:
+        seq = [
+            ("tool", "app_launch", {"target": "notepad", "wait_seconds": 10}),
+            ("tool", "app_launch", {"target": "no_such_app_acceptance_xyz"}),
+            ("tool", "app_launch", {"target": "notepad", "url": "https://example.com"}),
+            ("text", "应用启动验收完成。"),
+        ]
+        return seq[min(tools_after, len(seq) - 1)]
     if "桌面测试" in t:
         seq = [
             ("tool", "desktop_ui_tree", {}),
