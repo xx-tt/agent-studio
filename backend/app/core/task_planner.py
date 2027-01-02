@@ -33,6 +33,8 @@ class StepVerify(BaseModel):
     kind: VerifyKind = "none"
     value: str = ""  # 前三种为匹配串；screenshot_changed / none 可空
     desc: str = ""  # 人读说明，可空
+    # ui_contains 等判据限定的目标窗口（标题/进程关键字）；空串表示不指定（ui_contains 不带时只查任意一个窗口）
+    window: str = ""
 
 
 class PlannedStep(BaseModel):
@@ -41,6 +43,8 @@ class PlannedStep(BaseModel):
     text: str = Field(min_length=1, max_length=_MAX_TEXT)  # 1..200 字
     tool: str = ""  # 必须是 available_tools 里的工具名，或空串
     verify: StepVerify = Field(default_factory=StepVerify)
+    # 可选的确定性工具参数（如 app_launch 的 {"target": "notepad"}）；拿不准就留空，执行时再生成
+    args: dict[str, Any] = Field(default_factory=dict)
 
 
 class TaskPlan(BaseModel):
@@ -108,7 +112,8 @@ def _normalize_verify(raw: Any) -> StepVerify:
             kind = "none"
         value = str(raw.get("value") or "").strip()
         desc = str(raw.get("desc") or "").strip()
-        return StepVerify(kind=kind, value=value, desc=desc)  # type: ignore[arg-type]
+        window = str(raw.get("window") or raw.get("app") or "").strip()[:60]
+        return StepVerify(kind=kind, value=value, desc=desc, window=window)  # type: ignore[arg-type]
     return StepVerify(kind="none", desc=str(raw).strip())
 
 
@@ -147,12 +152,14 @@ def parse_plan(text: str, available_tools: list[str], goal: str = "", max_steps:
     allowed = {str(t) for t in (available_tools or [])}
     steps: list[PlannedStep] = []
     for item in raw_steps:
+        raw_args: Any = None
         if isinstance(item, str):
             raw_text, raw_tool, raw_verify = item, "", None
         elif isinstance(item, dict):
             raw_text = item.get("text") or item.get("action") or item.get("step") or ""
             raw_tool = item.get("tool") or ""
             raw_verify = item.get("verify")
+            raw_args = item.get("args")
         else:
             continue
         t = str(raw_text).strip()
@@ -163,7 +170,8 @@ def parse_plan(text: str, available_tools: list[str], goal: str = "", max_steps:
         if tool and tool not in allowed:
             warnings.append(f"工具 {tool} 不在可用列表，已置空")
             tool = ""
-        steps.append(PlannedStep(text=t, tool=tool, verify=_normalize_verify(raw_verify)))
+        step_args = raw_args if isinstance(raw_args, dict) else {}
+        steps.append(PlannedStep(text=t, tool=tool, verify=_normalize_verify(raw_verify), args=step_args))
 
     if not steps:
         raise ValueError("规划结果没有任何有效步骤")
@@ -202,22 +210,31 @@ PLAN_SYSTEM = """你是桌面任务规划器。把用户任务拆成可执行、
 每个步骤（steps 数组元素）的字段：
 - text：一个可执行的具体动作（中文，动词开头，不超过 60 字）
 - tool：只能取「可用工具」清单里的工具名；不需要工具或不确定时留空字符串
-- verify：该步执行后如何判定生效，形如 {"kind": "...", "value": "...", "desc": "..."}
-  · kind 只能是 window_title_contains（窗口标题包含 value）/ url_contains（地址包含 value）/ ui_contains（界面元素树里出现 value）/ screenshot_changed（画面与上一步不同，value 留空）/ none
+- args：可选对象；确定性步骤（如 app_launch 的 target / url / wait_seconds）尽量直接给出 args，拿不准的留空
+- verify：该步执行后如何判定生效，形如 {"kind": "...", "value": "...", "window": "...", "desc": "..."}
+  · kind 只能是 window_title_contains（窗口标题包含 value）/ url_contains（地址包含 value）/ ui_contains（窗口界面元素或输入框文本里出现 value）/ screenshot_changed（画面变化，value 留空）/ none
+  · ui_contains 必须带 window：填目标窗口的标题或进程关键字（如 Notepad、画图、计算器、Edge）；不带 window 只会检查任意一个窗口，几乎必然判失败
+  · url_contains：查无头浏览器当前页时不带 window；查桌面浏览器地址栏时带 window（如 Edge）
+  · 用 browser_*（无头浏览器）的步骤，verify 只能用 url_contains（页面地址含 value，如 example.com）或 screenshot_changed / none；不要用 ui_contains / window_title_contains（它们查的是桌面窗口，看不到无头页面）
+  · 本机常见窗口标题：记事本是「无标题 - Notepad」（英文 Notepad，不是「记事本」），画图是「无标题 - 画图」，计算器是「计算器」；窗口标题判据的 value 要写实际会出现的字样
+  · 桌面键鼠步骤（desktop_input 等）：verify 用带 window 的 ui_contains（value 填输入的文字，window 填 Notepad 等）或 window_title_contains
   · verify 必须可判定：优先 window_title_contains / url_contains / ui_contains；接口判不了才用 screenshot_changed；只有最后一步才允许 none
 
 规则：
 1. 用 3–8 步完成，最多 10 步；每步只做一个动作，步骤之间有先后依赖。
 2. 优先用接口（启动应用、浏览器、UIA 元素树）完成，不依赖视觉猜测。
 3. 明确禁止规划：输入或读取账号密码、付款/下单、游戏内操作、删除用户文件；遇到这类任务只规划一个说明无法执行的步骤。
-4. 只输出 JSON：第一个字符是 {，最后一个是 }。"""
+4. 无头浏览器任务通常 1–2 步即可：browser_open 打开目标网址（verify 用 url_contains）；不要再加 browser_extract / task_verify 去「确认页面文字」。
+5. args 必须用工具真实字段名（desktop_window 用 action/app，desktop_ui_tree 用 app，desktop_input 用 action/text/ref/x/y）；拿不准就留空 args，由执行器生成。
+6. 只输出 JSON：第一个字符是 {，最后一个是 }。"""
 
 REVISE_SYSTEM = """你是桌面任务重规划器。用户的任务在执行到某一步时失败，请只给出「失败步骤之后」的新的剩余步骤，只输出 JSON（数组，或 {"steps": [...]}），不要任何解释文字或代码围栏。
 
 新步骤字段与规划一致：
 - text：一个可执行的具体动作（中文，动词开头，不超过 60 字）
 - tool：只能取「可用工具」清单里的工具名，或留空字符串
-- verify：{"kind": "window_title_contains|url_contains|ui_contains|screenshot_changed|none", "value": "...", "desc": "..."}，必须可判定
+- args：可选对象；确定性步骤（如 app_launch 的 target / url / wait_seconds）尽量直接给出 args，拿不准的留空
+- verify：{"kind": "window_title_contains|url_contains|ui_contains|screenshot_changed|none", "value": "...", "window": "...", "desc": "..."}，必须可判定；ui_contains 必须带 window（记事本用 Notepad、画图用 画图、计算器用 计算器；记事本窗口标题是「无标题 - Notepad」）；browser_*（无头浏览器）步骤只能用 url_contains / screenshot_changed / none，不要用 ui_contains / window_title_contains
 
 要求：结合失败现象调整做法（换工具、换路径或拆小步骤），不要重复已失败的原做法；最多 10 步；禁止规划账号密码、付款下单、游戏内操作、删除用户文件；只输出 JSON。"""
 
@@ -252,7 +269,7 @@ def _plan_user_prompt(goal: str, available_tools: list[str], max_steps: int) -> 
     return (
         f"任务：{goal}\n\n"
         f"可用工具（tool 只能从这里选，或留空）：\n{_tools_catalog(available_tools)}\n\n"
-        f"要求：3–8 步（最多 {n} 步），每步给出 text / tool / verify；只输出 JSON 对象。"
+        f"要求：3–8 步（最多 {n} 步），每步给出 text / tool / args（可选）/ verify；只输出 JSON 对象。"
     )
 
 
@@ -297,11 +314,13 @@ def _coerce_steps(steps: list[PlannedStep] | list[dict] | list[str]) -> list[Pla
             t = str(s.get("text") or s.get("action") or "").strip()[:_MAX_TEXT]
             if not t:
                 continue
+            s_args = s.get("args")
             out.append(
                 PlannedStep(
                     text=t,
                     tool=str(s.get("tool") or "").strip(),
                     verify=_normalize_verify(s.get("verify")),
+                    args=s_args if isinstance(s_args, dict) else {},
                 )
             )
         elif isinstance(s, str) and s.strip():
@@ -384,7 +403,7 @@ async def revise_plan(
         f"第 {idx} 步执行失败，观察到：{revision['observation'] or '（未提供现象）'}\n\n"
         f"可用工具（tool 只能从这里选，或留空）：\n{_tools_catalog(available_tools)}\n\n"
         f"请只输出「第 {idx} 步及之后」的新的剩余步骤（最多 {limit} 步），JSON 数组或 {{\"steps\": [...]}}，"
-        "每步含 text / tool / verify。"
+        "每步含 text / tool / args（可选）/ verify。"
     )
 
     new_plan: TaskPlan | None = None

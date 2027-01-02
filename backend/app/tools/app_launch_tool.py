@@ -22,7 +22,7 @@ from pydantic import BaseModel, Field
 from app.core.context import current_ctx
 from app.core.workspace import audit
 from app.tools.base import ToolSpec, register
-from app.tools.desktop_tool import _list_windows, _require_deps
+from app.tools.desktop_tool import _force_foreground, _list_windows, _require_deps
 from app.tools.result import fail, ok
 
 _DEPS_INSTALL = "pip install pywinauto pyautogui pyperclip"
@@ -117,11 +117,21 @@ _SYNONYMS = {
 
 
 def _candidate_paths(alias: dict[str, Any]):
-    """依次给出别名对应的可执行文件候选路径（PATH 与常见安装目录）。"""
+    """依次给出别名对应的可执行文件候选路径（PATH、WindowsApps 应用执行别名与常见安装目录）。"""
     for name in alias.get("which", ()):
         found = shutil.which(name)
         if found:
             yield Path(found)
+        # Win11 的「画图」等商店应用没有真实 System32 可执行文件，只有 WindowsApps 下的应用执行别名；
+        # 某些进程 PATH 不含用户 WindowsApps 目录，这里直接按 LOCALAPPDATA 再找一次
+        la = os.environ.get("LOCALAPPDATA")
+        if la:
+            alias_exe = Path(la) / "Microsoft" / "WindowsApps" / name
+            try:
+                if alias_exe.is_file():
+                    yield alias_exe
+            except OSError:
+                pass
     rels = alias.get("rel", ())
     if not rels:
         return
@@ -166,24 +176,89 @@ def _url_keyword(host: str | None) -> str:
     return host
 
 
-def _match_window(pywinauto, keywords: tuple[str, ...], processes: tuple[str, ...]) -> dict[str, Any] | None:
-    """在可见顶层窗口里找第一个标题或进程名匹配的窗口。"""
+def _match_window_how(
+    pywinauto,
+    keywords: tuple[str, ...],
+    processes: tuple[str, ...],
+    *,
+    new_window_exe: str = "",
+    exclude_pids: set[int] | None = None,
+) -> tuple[dict[str, Any] | None, str]:
+    """在可见顶层窗口里找匹配窗口，返回 (窗口, 命中方式 "title"|"process"|"")。
+
+    标题/进程关键词匹配优先（行为与原实现一致）；仅在给了 new_window_exe 且标题没命中时，
+    再找「启动后新出现（PID 不在启动前快照里）且进程名与启动 exe 同名」的窗口。
+    浏览器带 url 冷启动时页面标题可能长时间停在「无标题 - …」，靠这一路按进程确认新窗口。
+    """
     kws = [k.lower() for k in keywords if k]
     procs = [p.lower() for p in processes if p]
-    if not kws and not procs:
-        return None
     wins = _list_windows(pywinauto, with_process=True)
-    for w in wins:
-        if not w.get("visible"):
-            continue
-        title = (w.get("title") or "").strip()
-        if title.lower() in _SKIP_TITLES:
-            continue
-        low_title = title.lower()
-        proc = (w.get("process") or "").lower()
-        if any(k in low_title for k in kws) or any(p in proc for p in procs):
-            return w
-    return None
+    if kws or procs:
+        for w in wins:
+            if not w.get("visible"):
+                continue
+            title = (w.get("title") or "").strip()
+            if title.lower() in _SKIP_TITLES:
+                continue
+            low_title = title.lower()
+            proc = (w.get("process") or "").lower()
+            if any(k in low_title for k in kws) or any(p in proc for p in procs):
+                return w, "title"
+    if new_window_exe:
+        exe_low = new_window_exe.lower()
+        excl = set(exclude_pids or ())
+        for w in wins:
+            if not w.get("visible"):
+                continue
+            title = (w.get("title") or "").strip()
+            if title.lower() in _SKIP_TITLES:
+                continue
+            proc = (w.get("process") or "").lower()
+            pid = w.get("pid")
+            if proc == exe_low and (not pid or int(pid) not in excl):
+                return w, "process"
+    return None, ""
+
+
+def _match_window(pywinauto, keywords: tuple[str, ...], processes: tuple[str, ...]) -> dict[str, Any] | None:
+    """在可见顶层窗口里找第一个标题或进程名匹配的窗口（兼容旧签名）。"""
+    win, _how = _match_window_how(pywinauto, keywords, processes)
+    return win
+
+
+def _focus_window(pywinauto, title: str, pid: int | None) -> bool:
+    """把匹配到的顶层窗口带到前台（set_focus）。
+
+    桌面常有其它置顶/在前台的窗口（实测：启动记事本后前台是抖音），不聚焦的话后续
+    desktop_input 的点击与「在当前焦点输入」都落不到新启动的窗口上。失败只返回 False，不影响启动结果。
+    """
+    try:
+        desk = pywinauto.Desktop(backend="uia")
+        target = None
+        for w in desk.windows():
+            try:
+                if pid and w.process_id() != pid:
+                    continue
+                if title and (w.window_text() or "") != title:
+                    continue
+                r = w.rectangle()
+                if r.width() <= 0 or r.height() <= 0 or not w.is_visible():
+                    continue
+                target = w
+                break
+            except Exception:  # noqa: BLE001
+                continue
+        if target is None:
+            return False
+        if _force_foreground(target):
+            return True
+        try:
+            target.set_focus()
+        except Exception:  # noqa: BLE001
+            pass
+        return False
+    except Exception:  # noqa: BLE001
+        return False
 
 
 class AppLaunchArgs(BaseModel):
@@ -207,10 +282,10 @@ class AppLaunchArgs(BaseModel):
         description="等待的窗口标题/进程关键字；不给则自动用别名对应的关键字（浏览器带 url 时用域名关键词）",
     )
     wait_seconds: float = Field(
-        default=8.0,
+        default=15.0,
         ge=1.0,
         le=30.0,
-        description="等待窗口就绪的最长时间（秒，1–30）",
+        description="等待窗口就绪的最长时间（秒，1–30，默认 15）",
     )
 
 
@@ -296,6 +371,19 @@ async def _tool_app_launch(args: AppLaunchArgs) -> str:
         return fail("用户未批准启动应用。", code="approval_denied")
 
     t0 = time.monotonic()
+    # 浏览器带 url 启动时：启动前快照当前可见窗口 PID，供「新出现的同进程窗口」兜底匹配
+    pre_window_pids: set[int] = set()
+    new_window_exe = ""
+    if url and is_browser and exe.name.lower() in _BROWSER_EXES:
+        new_window_exe = exe.name
+        try:
+            pre_window_pids = {
+                int(w["pid"])
+                for w in await asyncio.to_thread(lambda: _list_windows(pywinauto, with_process=True))
+                if w.get("pid")
+            }
+        except Exception:  # noqa: BLE001
+            pre_window_pids = set()
     creationflags = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0) if sys.platform == "win32" else 0
     try:
         proc = subprocess.Popen(
@@ -323,8 +411,16 @@ async def _tool_app_launch(args: AppLaunchArgs) -> str:
 
     deadline = t0 + float(args.wait_seconds)
     matched = None
+    matched_by = ""
     while True:
-        matched = await asyncio.to_thread(_match_window, pywinauto, keywords, processes)
+        matched, matched_by = await asyncio.to_thread(
+            _match_window_how,
+            pywinauto,
+            keywords,
+            processes,
+            new_window_exe=new_window_exe,
+            exclude_pids=pre_window_pids,
+        )
         if matched is not None or time.monotonic() >= deadline:
             break
         await asyncio.sleep(_POLL_INTERVAL)
@@ -351,12 +447,17 @@ async def _tool_app_launch(args: AppLaunchArgs) -> str:
         )
 
     title = (matched.get("title") or "").strip()
+    focused = await asyncio.to_thread(
+        _focus_window, pywinauto, title, matched.get("pid") or proc.pid
+    )
     data: dict[str, Any] = {
         "target": target,
         "resolved_path": str(exe),
         "pid": proc.pid,
         "window_title": title,
         "window_found": True,
+        "matched_by": matched_by or "title",
+        "focused": bool(focused),
         "elapsed_ms": elapsed_ms,
     }
     if matched.get("pid") and matched.get("pid") != proc.pid:
@@ -368,6 +469,8 @@ async def _tool_app_launch(args: AppLaunchArgs) -> str:
     summary = f"已启动 {display}，窗口「{title[:60]}」已就绪"
     if url:
         summary = f"已启动 {display} 并打开 {url}，窗口「{title[:60]}」已就绪"
+    if not focused:
+        summary += "（未能切到前台；键鼠操作前可先 desktop_window activate）"
     await audit(
         ctx.session_id,
         "app_launch",
@@ -388,7 +491,7 @@ register(
             "或可执行文件绝对路径；浏览器可用 url 直接打开 http/https 网址（如 msedge + https://github.com）。"
             "白名单别名（不带 args）直接启动；其他路径或带命令行参数启动会先请用户逐次确认；"
             "cmd / powershell / python 等命令行宿主会被直接拒绝（改用 shell_exec）。"
-            "启动后轮询窗口列表，返回 pid、窗口标题与 window_found。只负责启动和等窗口，不做点击输入，也不关闭程序；"
+            "启动后轮询窗口列表，窗口就绪后把它带到前台（data.focused），返回 pid、窗口标题与 window_found。只负责启动、等窗口与聚焦，不做点击输入，也不关闭程序；"
             "后续用 desktop_ui_tree / desktop_screenshot 感知界面。失败 code=app_not_found / launch_failed / window_timeout / invalid_args / approval_denied / deps_missing。"
         ),
         category="desktop",
